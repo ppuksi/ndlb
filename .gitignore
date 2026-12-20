@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.bak
+*.bak-*
+*.log
+.env
+*.token
+state/
+data/
+*.db
+*.db-wal
+*.db-shm

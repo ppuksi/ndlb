@@ -1,0 +1,115 @@
+# Architecture
+
+## Components
+
+| service | port | role | state |
+|---|---|---|---|
+| `bridge` | 8687 | HTTP API the clients call. Talks to Navidrome, Lidarr, musicdb and (optionally) the fetch lanes. | `state/` directory (caches, `discover.db`) |
+| `musicdb` | 8691 | canonical artist store + discovery cache. Background workers refresh artists, top songs, remixes, charts, mixes. The bridge asks musicdb first and falls back to live lookups on any error. | SQLite WAL (`music.db`) |
+| `gigs` | 8692 | gig and festival calendar. Optional. | SQLite (`gigs.db`) |
+
+Inside the repo the three are separate directories with their own `Dockerfile`; the compose
+file builds them and wires them together.
+
+## Request flow
+
+```
+client --(X-NDLB-Token on POST)--> bridge --(loopback / token)--> musicdb
+                                      |
+                                      +--> Navidrome (GET /rest/*): what is owned
+                                      +--> Lidarr (API v1): missing albums, request queue
+                                      +--> MusicBrainz / Deezer / iTunes / Discogs / ListenBrainz
+                                      +--> optional fetch lanes (see OPTIONAL-FETCHERS.md)
+```
+
+Reads that depend only on the library (`/missing`, `/latest`, `/recent`) are answered from
+Navidrome + Lidarr. Reads that need catalogue data (`/artist`, `/top-songs`, `/charts`,
+`/remixes`, `/dj-sets`, `/mixes`, `/discover`) go through musicdb's cache when it is up. The
+bridge treats musicdb as an optional accelerator, not a dependency.
+
+## Environment reference
+
+The bridge reads a lot of TTL and pacing knobs; the ones that matter for a new install:
+
+| variable | default | meaning |
+|---|---|---|
+| `NAVIDROME_URL` `NAVIDROME_USER` `NAVIDROME_PASS` | (required) | Subsonic/Navidrome API + user |
+| `LIDARR_URL` `LIDARR_API_KEY` | (required) | Lidarr base URL and key |
+| `MB_API` | (required by etiquette) | contact string for the MusicBrainz User-Agent |
+| `BRIDGE_TOKEN` | empty | if set, every POST must carry `X-NDLB-Token`; loopback POSTs with no Origin are allowed |
+| `ALLOWED_ORIGINS` | empty | comma-separated browser origins allowed to POST without a token (the Electron renderer, the panel) |
+| `LISTEN_PORT` | 8687 | bridge port |
+| `STATE_DIR` | `/state` | caches and the discovery DB |
+| `DISCOGS_TOKEN` | empty | optional Discogs lookups |
+| `MUSICDB_ENABLED` `MUSICDB_URL` `MUSICDB_TOKEN` | `true` / `http://musicdb:8691` | the cache |
+| `DB_ENABLED` | `true` | when false, every read is a live lookup (slow but works) |
+| `KIWIX_ENABLED` `KIWIX_URL` | `false` | local Kiwix Wikipedia mirror for biographies |
+| `SEARXNG_URL` | empty | SearXNG JSON endpoint for the artist lookup fallback |
+| `BROWSERFETCH_URL` `BROWSERFETCH_TOKEN` | empty | optional, your own fetcher (see OPTIONAL-FETCHERS.md) |
+| `TRACKLANE_URL` `TRACKLANE_TOKEN` | empty | optional, single-track fetcher |
+| `MIXLANE_URL` `MIXLANE_TOKEN` | empty | optional, DJ-set fetcher |
+| `MIX_PER_SOURCE` | 4 | mixed-bag default: rows asked per engine (client can override with `perSource`) |
+| `PODCAST_MIX_TTL` | 21600 | seconds a parsed RSS feed is held in memory |
+| `ITUNES_MIX_TTL` | 21600 | seconds an iTunes Search answer is cached (calls are paced 3.2 s apart) |
+| `PHONEFETCH_URL` `PHONEFETCH_TOKEN` | empty | optional, a second page fetcher |
+| `DISCOVER_ENABLED` `DISCOVER_LIMIT` `DISCOVER_TTL` | true | discovery fan-out limits |
+| `MB_MIN_INTERVAL` `LOOKUP_DELAY_SECONDS` `MAX_BACKOFF_SECONDS` | 1.5 / paced | rate limiting of upstream calls. Keep these honest. |
+
+musicdb uses the `MUSICDB_*` namespace (`MUSICDB_HOME`, `MUSICDB_DB`, `MUSICDB_PORT`,
+`MUSICDB_TOKEN_FILE`, TTL and interval knobs, plus Navidrome credentials and the optional
+KIWIX / MIXLANE URLs). Its own README documents each.
+
+gigs uses `GIGS_*` (`GIGS_HOME`, `GIGS_DB`, `GIGS_PORT`, `GIGS_HOME_LAT` / `GIGS_HOME_LON`,
+`GIGS_FUTURE_DAYS`, `GIGS_RA_AREAS`, `TICKETMASTER_API_KEY`, `BANDSINTOWN_APP_ID`).
+
+## Service auth
+
+Every service-to-service call carries a header token:
+
+| caller → callee | header |
+|---|---|
+| client → bridge | `X-NDLB-Token` |
+| bridge → musicdb | `X-MusicDB-Token` |
+| bridge → tracklane | `X-Track-Token` |
+| bridge → mixlane | `X-Mix-Token` |
+| bridge → browserfetch | `X-BF-Token` |
+| bridge → phonefetch | `X-PF-Token` |
+
+A callee with no configured token accepts loopback unauthenticated. Never expose these ports
+to the internet; put a VPN or a reverse proxy with auth in front if remote access is needed.
+
+## API surface
+
+GET reads (all idempotent):
+
+- library: `/missing` `/importable` `/latest` `/recent` `/search` `/search-tracks` `/genre` `/movers` `/history`
+- discovery: `/discover` `/similar` `/similar-albums` `/genre-hub` `/adjacent-artists`
+- artist: `/artist` `/release-group` `/top-songs` `/similar-songs` `/artist-image`
+- listening: `/charts` `/remixes` `/dj-sets` `/mixes` `/lib-mixes` `/shows` `/tracklist`
+  `/mix-meta` `/mix-job` `/preview` `/libpreview`
+- mix engines: `/mix-engines` (engines + perSource + feeds), `/mix-feeds` (the podcast engine's
+  feeds, defaults flagged), `/follow` (the weekly-show follow list)
+- ops: `/status` `/db-status`
+
+POST actions (token guarded): `/sync` `/reap` `/request` `/request-discography`
+`/request-artist` `/escalate` `/mix-fetch` `/track` `/follow` `/mix-feeds`.
+
+gigs service: `GET /gigs/events` (`lat`/`lon`/`label` or `loc=<saved id>` as the distance
+origin), `GET/POST/DELETE /gigs/locations` (saved origins), `GET /gigs/festival-lookup?names=a|b`
+(festival dates), `POST /gigs/festival-manual` (add or edit one), `GET /gigs/event`,
+`GET /gigs/ics`, `GET /gigs/status`.
+
+`GET /shows` items carry `latestDate` (newest upload) beside `latest`, so shows without an episode
+number (ASOT Yearmix, Essential Mix) still have a date.
+
+Field-level shapes, including optional keys, are in `DISCOVER-CONTRACT.md` (written from the
+clients' side: it is the contract both `feishin-ndlb` and `tempus-ndlb` are coded against).
+
+## Pacing and caching
+
+Upstream services are shared, rate-limited public APIs. The bridge paces MusicBrainz
+(`MB_MIN_INTERVAL`), holds a per-request backoff, and caches every discovery read in
+`discover.db` with per-kind retention (`DB_RETENTION_*`). The mix engines keep their own
+small caches: RSS feeds `PODCAST_MIX_TTL`, iTunes Search `ITUNES_MIX_TTL` with the API calls
+serialised at one per 3.2 s (about the 20/min the Search API allows). Chart warming is off by default
+(`CHARTS_WARM_ENABLED=false`); turn it on only on a box you do not mind running warm.

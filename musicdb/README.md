@@ -1,0 +1,49 @@
+# musicdb
+
+Artist data store and cache behind the ndlb bridge: artist details, discography, similar artists,
+charts, mixes and remixes, with background refresh, so the bridge does not call MusicBrainz,
+Deezer and the other sources on every page view.
+
+Pure Python standard library, SQLite on disk, one HTTP server, one worker thread.
+
+## Run
+
+    MUSICDB_HOME=/srv/musicdb MUSICDB_PORT=8691 python3 musicdb_server.py
+
+State lives at `$MUSICDB_HOME/music.db` (override with `MUSICDB_DB`). The schema in `schema.sql`
+is created on boot.
+
+## How it works
+
+- **Reads** are answered from SQLite cache tables; a missing or stale row schedules a fetch in the
+  background worker (TTL per kind, see the `MUSICDB_*_TTL` variables).
+- **Writes** are enqueued with `POST /enqueue` and drained by the worker in small batches
+  (`MUSICDB_BATCH`), so a burst of page views never fans out into a burst of upstream calls.
+- **Sources**: MusicBrainz, Deezer, Discogs (optional `DISCOGS_TOKEN`) and the local library
+  snapshot the bridge publishes; `bridge_lib.py` is a vendored copy of the bridge's rule helpers.
+
+## HTTP API (GET unless noted)
+
+`/health` · `/stats` · `/artist` · `/artist-image` · `/artists` · `/album` · `/release-group` ·
+`/similar` · `/similar-albums` · `/similar-stats` · `/genre` · `/genres` · `/genre-hub` ·
+`/charts` · `/chart` · `/chart-history` · `/latest` · `/feed` · `/mixes` · `/remixes` ·
+`/resolve` · `/tag` · `POST /enqueue`.
+
+The bridge consumes this service over `MUSICDB_URL` (point it at `http://musicdb:8691` in the
+compose file); every field the bridge reads is listed in the box values that reference it.
+
+## Environment
+
+| variable | default | meaning |
+|---|---|---|
+| `MUSICDB_HOME` | `/srv/musicdb` | state directory |
+| `MUSICDB_DB` | `$MUSICDB_HOME/music.db` | sqlite file |
+| `MUSICDB_PORT` | `8691` | listen port |
+| `MUSICDB_BATCH` | `3` | upstream jobs per worker tick |
+| `MUSICDB_*_TTL` | per kind (30 d artist/album, 14 d remixes, 7 d mixes, ...) | cache lifetimes |
+| `MUSICDB_*_INTERVAL` | 12-24 h | refresh cadence per job kind |
+| `DISCOGS_TOKEN` | empty | enables the Discogs fallback for pressings/covers |
+
+## Licence
+
+MIT, see `LICENSE`.

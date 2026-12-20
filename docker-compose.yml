@@ -1,0 +1,58 @@
+services:
+  bridge:
+    build: ./bridge
+    image: ndlb-bridge:local
+    container_name: ndlb-bridge
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      STATE_DIR: /state
+      LISTEN_PORT: "8687"
+      MUSICDB_URL: "http://musicdb:8691"
+    ports:
+      - "8687:8687"
+    volumes:
+      - bridge-state:/state
+    depends_on:
+      - musicdb
+    security_opt:
+      - "no-new-privileges:true"
+
+  musicdb:
+    build: ./musicdb
+    image: ndlb-musicdb:local
+    container_name: ndlb-musicdb
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      MUSICDB_HOME: /srv/musicdb
+      MUSICDB_PORT: "8691"
+    ports:
+      - "8691:8691"
+    volumes:
+      - musicdb-state:/srv/musicdb
+    security_opt:
+      - "no-new-privileges:true"
+
+  # Optional gig and festival listings. Enable with: docker compose --profile gigs up -d
+  gigs:
+    profiles: ["gigs"]
+    build: ./gigs
+    image: ndlb-gigs:local
+    container_name: ndlb-gigs
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      GIGS_HOME: /srv/gigs
+      GIGS_PORT: "8692"
+    ports:
+      - "8692:8692"
+    volumes:
+      - gigs-state:/srv/gigs
+    security_opt:
+      - "no-new-privileges:true"
+
+volumes:
+  bridge-state:
+  musicdb-state:
+  gigs-state:
