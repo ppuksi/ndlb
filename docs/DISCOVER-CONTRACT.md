@@ -111,18 +111,37 @@ Feishin's Discover (`discover-artist-page.tsx`) is: header (artist image, bio, "
 `POST /request`) | **Top 20 songs** (Deezer, owned ones marked "In library", the rest one Fetch
 button each, polled to a terminal state) → album page (`/release-group`) with its tracklist.
 
-## What is missing on the bridge side for Android
+## Name search (the Android entry point)
 
-**There is no name → MusicBrainz-id search endpoint.** The desktop entry point is the similar-artist
-grid seeded from an owned artist (or a random one). So an Android Discover either starts from an
-artist the library owns ("More like this" → Discover page) or the bridge grows a `GET /search?q=`
-route. Name search is the obvious next bridge addition; nothing in the app can do it without one
-(the app could call MusicBrainz directly, but then it duplicates the bridge's MB handling and loses
-its cache).
-
+`GET /search?q=<artist name>[&limit=5]` answers MusicBrainz artist hits (`mbid`, name, score,
+comment) so the phone can start from a typed name; `GET /search-tracks?q=&limit=` searches
+track titles for the single-track lane. Both are open GETs like the rest of the reads.
 
 ## Newer endpoints
 
 The bridge has grown a lot since this contract was written; the full endpoint list is in the
 README's API section and the mix-engine details in `MIX-SOURCES.md`. Every endpoint follows the
-same shape described above (plain JSON, `X-NDLB-Token` on writes, an `error` string on failure).
+same shape described above (plain JSON, `X-NDLB-Token` on writes, `error` on failure). The ones
+a client needs beyond the pages above, in short:
+
+- `GET /search?q=` (artist name -> MusicBrainz id), `GET /search-tracks?q=`
+- `GET /discover?artist=<id>|mbid=&mode=` — similar artists + albums; `pending: true` while
+  musicdb fills the graph
+- `GET /charts?genre=[&limit=][&refresh=1]` — charts with owned flags; `pending` on a cold lane
+- `GET /remixes?title=&artist=[&limit=10][&refresh=1]` — seven-source remix rows with per-source
+  counts; `refresh=1` forces a fresh fan-out
+- `GET /similar-songs?artist=<navidrome id>[&limit=20][&refresh=1]` — fresh tracks from the
+  seed's neighbours (each row carries `similarTo`)
+- `GET /mixes?q=&source=&limit=` and `GET /mix-engines` (engines, perSource, feeds), `GET
+  /mix-meta`, `GET /mix-job`, `GET /lib-mixes`
+- `GET /shows[&refresh=1]`, `POST /follow` (add or remove a weekly show; `{"remove": "<key|label>"}`
+  hides a built-in), `GET /follow`
+- `GET /dj-sets[&limit=][&refresh=1]`, `GET /latest[&limit=]`, `GET /recent[&limit=]`
+- `GET /missing?id=<navidrome artist id>[&refresh=1]`, `GET /importable?artist=|mbid=`
+- `GET /top-songs?mbid=&name=[&limit=20][&refresh=1]`, `GET /similar-albums`, `GET
+  /adjacent-artists`, `GET /genre-hub`, `GET /genre|/tag[?tag=][&limit=]`
+- `GET /artist-image?mbid=&name=` (302), `GET /cover?rg=&size=&artist=&title=` (image, cached)
+- `GET /preview?deezerId=|<id>` (Deezer 30 s), `GET /libpreview?id=<songId>` (own library,
+  64 kbps mp3, guarded like a POST), `GET /movers?genre=`, `GET /history?genre=`
+- `GET /tracklist?albumId=|videoId=`, `GET /db-status`, `GET /status`
+- `GET /track/<job id>` — poll the single-track fetch (POST `/track` to start)

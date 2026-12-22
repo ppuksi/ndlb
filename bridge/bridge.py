@@ -44,6 +44,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 log = logging.getLogger("bridge")
 
 NAVIDROME_URL = os.environ.get("NAVIDROME_URL", "http://host.docker.internal:4533").rstrip("/")
+# The URL a CLIENT should use to reach Navidrome (the preview URL /libpreview hands out).
+# Leave empty when NAVIDROME_URL is already reachable from the clients; set it when the bridge
+# talks to Navidrome on loopback but the phone/desktop reach it on the LAN.
+NAVIDROME_PUBLIC_URL = os.environ.get("NAVIDROME_PUBLIC_URL", "").strip().rstrip("/")
 NAVIDROME_USER = os.environ.get("NAVIDROME_USER", "")
 NAVIDROME_PASS = os.environ.get("NAVIDROME_PASS", "")
 LIDARR_URL = os.environ.get("LIDARR_URL", "http://lidarr:8686").rstrip("/")
@@ -5471,8 +5475,8 @@ _PREVIEW_CALLS: list[float] = []
 
 def library_preview_url(song_id: str, base_url: str | None = None) -> dict:
     """GET /libpreview?id= — Navidrome stream URL (mp3, 64 kbps) for a 30 s own-library preview.
-    base_url lets the caller advertise the LAN address the client used (NAVIDROME_URL is
-    127.0.0.1 inside the bridge container, which a remote player cannot reach)."""
+    base_url is NAVIDROME_PUBLIC_URL when set (NAVIDROME_URL is 127.0.0.1 inside the bridge
+    container, which a remote player cannot reach); never the request's Host header."""
     song_id = (song_id or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]{4,64}", song_id):
         raise BridgeError(f"{song_id!r} is not a song id")
@@ -10365,7 +10369,7 @@ class Handler(BaseHTTPRequestHandler):
             self._respond({"error": "missing 'id'"}, 400)
             return
         try:
-            self._respond(library_preview_url(song_id, base_url=NAVIDROME_URL))
+            self._respond(library_preview_url(song_id, base_url=NAVIDROME_PUBLIC_URL or NAVIDROME_URL))
         except BridgeError as exc:
             self._bridge_error(exc, 400 if "not a song id" in str(exc) else 502)
         except Exception as exc:  # noqa: BLE001

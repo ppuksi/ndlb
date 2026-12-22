@@ -34,6 +34,7 @@ The bridge reads a lot of TTL and pacing knobs; the ones that matter for a new i
 | variable | default | meaning |
 |---|---|---|
 | `NAVIDROME_URL` `NAVIDROME_USER` `NAVIDROME_PASS` | (required) | Subsonic/Navidrome API + user |
+| `NAVIDROME_PUBLIC_URL` | empty (= `NAVIDROME_URL`) | the Navidrome base the `/libpreview` stream link points at, when clients reach Navidrome on a different address than the bridge does |
 | `LIDARR_URL` `LIDARR_API_KEY` | (required) | Lidarr base URL and key |
 | `MB_API` | (required by etiquette) | contact string for the MusicBrainz User-Agent |
 | `BRIDGE_TOKEN` | empty (and then `ALLOWED_ORIGINS` must be set) | every POST and `/libpreview` must carry `X-NDLB-Token`; the bridge refuses to start when this and `ALLOWED_ORIGINS` are both empty; loopback POSTs with no Origin are allowed |
@@ -42,7 +43,7 @@ The bridge reads a lot of TTL and pacing knobs; the ones that matter for a new i
 | `BIND_ADDR` | `127.0.0.1` | compose-only: host address the ports are published on |
 | `LISTEN_PORT` | 8687 | bridge port |
 | `STATE_DIR` | `/state` | caches and the discovery DB |
-| `DISCOGS_TOKEN` | empty | optional Discogs lookups |
+| `DISCOGS_TOKEN` (or `DISCOGS_KEY` + `DISCOGS_SECRET`) | empty | optional Discogs lookups; a key pair raises the rate limit |
 | `MUSICDB_ENABLED` `MUSICDB_URL` `MUSICDB_TOKEN` | `true` / `http://musicdb:8691` | the cache |
 | `DB_ENABLED` | `true` | when false, every read is a live lookup (slow but works) |
 | `KIWIX_ENABLED` `KIWIX_URL` | `false` | local Kiwix Wikipedia mirror for biographies |
@@ -53,7 +54,8 @@ The bridge reads a lot of TTL and pacing knobs; the ones that matter for a new i
 | `MIX_PER_SOURCE` | 4 | mixed-bag default: rows asked per engine (client can override with `perSource`) |
 | `PODCAST_MIX_TTL` | 21600 | seconds a parsed RSS feed is held in memory |
 | `ITUNES_MIX_TTL` | 21600 | seconds an iTunes Search answer is cached (calls are paced 3.2 s apart) |
-| `PHONEFETCH_URL` `PHONEFETCH_TOKEN` | empty | optional, a second page fetcher |
+| `PHONEFETCH_URL` `PHONEFETCH_TOKEN` | empty | optional, a second page fetcher (Android Chrome over adb) |
+| `OPENANY_API_KEY` `OPENANY_BASE` | empty | optional paid gateway for 1001Tracklists tracklists when phonefetch is not set |
 | `DISCOVER_ENABLED` `DISCOVER_LIMIT` `DISCOVER_TTL` | true | discovery fan-out limits |
 | `MB_MIN_INTERVAL` | 1.2 | seconds between MusicBrainz calls (shared limiter) |
 | `LOOKUP_DELAY_SECONDS` `MAX_BACKOFF_SECONDS` | 0.5 / 21600 | Lidarr lookup pacing and name backoff |

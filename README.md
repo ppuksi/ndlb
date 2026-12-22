@@ -34,7 +34,14 @@ Bridge and services for a Navidrome + Lidarr library. Clients:
 - **Top Lists**: charts with owned / missing flags. 30 of the 45 chart lanes work out of the
   box (Deezer genre charts and playlists, Spotify via kworb, Hardstyle.com); the Beatport and
   Traxsource lanes need a page fetcher you run yourself (see `docs/OPTIONAL-FETCHERS.md`)
-- **DJ Sets**: DJ set and remix search, weekly shows, collections, mixed bag
+- **DJ Sets**: DJ set search (YouTube, Mixcloud, SoundCloud, podcast/RSS feeds, hearthis.at,
+  NTS Radio, house-mixes), weekly shows (follow them, hide the built-in ones), collections,
+  mixed bag
+- **Remixes**: a track's remix and extended versions from seven sources (iTunes, Deezer,
+  SoundCloud, MusicBrainz, mixlane; Beatport and Discogs fill gaps when those are configured),
+  owned rows flagged, one-tap Fetch per row, reload with `refresh=1`
+- **Cover art**: release-group covers fetched once and cached by the bridge (`/cover`: Cover
+  Art Archive, then Deezer, then iTunes)
 - **Gigs & Festivals**: gigs and festivals around a chosen location (optional service: starts
   with the `gigs` compose profile, see Install)
 - **Requests**: album, discography, or a single track
@@ -91,6 +98,7 @@ Necessary:
 | variable | what |
 |---|---|
 | `NAVIDROME_URL` / `NAVIDROME_USER` / `NAVIDROME_PASS` | library |
+| `NAVIDROME_PUBLIC_URL` | optional: the Navidrome URL clients use for the `/libpreview` stream link (set it when the bridge talks to Navidrome on loopback but clients reach it on the LAN; defaults to `NAVIDROME_URL`) |
 | `LIDARR_URL` / `LIDARR_API_KEY` | missing albums, request queue |
 | `BRIDGE_TOKEN` | shared secret on client POSTs and `/libpreview` (`X-NDLB-Token`) |
 | `ALLOWED_ORIGINS` | browser origins allowed to read answers and POST without the token (the panel) |
@@ -106,6 +114,10 @@ Common extras:
 - `KIWIX_URL`: local Kiwix Wikipedia mirror for artist bios; without it the public Wikipedia API
   is used.
 - `GIGS_*`: gigs service config, see `gigs/README.md`.
+- `DISCOGS_TOKEN` (or `DISCOGS_KEY` + `DISCOGS_SECRET`): Discogs lookups for missing albums
+  and remix rows; without it those keys are skipped (or slower).
+- `OPENANY_API_KEY`: paid fallback gateway for 1001Tracklists tracklists when no phonefetch
+  fetcher is configured (1 credit per tracklist). See `docs/OPTIONAL-FETCHERS.md`.
 
 ## API
 
@@ -113,7 +125,8 @@ GET: `/status` `/db-status` `/missing` `/importable` `/discover` `/similar` `/si
 `/genre-hub` `/artist` `/release-group` `/top-songs` `/similar-songs` `/latest` `/dj-sets`
 `/recent` `/shows` `/adjacent-artists` `/tracklist` `/search` `/genre` `/search-tracks`
 `/charts` `/remixes` `/mixes` `/lib-mixes` `/mix-meta` `/mix-job` `/preview` `/movers`
-`/history` `/libpreview` `/artist-image` `/cover` `/mix-engines` `/mix-feeds` `/follow`.
+`/history` `/libpreview` `/artist-image` `/cover` `/mix-engines` `/mix-feeds` `/follow`
+`/track/<job id>`.
 
 POST (token guarded): `/sync` `/reap` `/request` `/request-discography` `/request-artist`
 `/escalate` `/mix-fetch` `/track` `/follow` `/mix-feeds`.
