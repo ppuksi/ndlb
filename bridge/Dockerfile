@@ -4,7 +4,8 @@ WORKDIR /app
 COPY bridge.py panel.user.js ./
 
 ENV STATE_DIR=/state \
-    LISTEN_PORT=8687
+    LISTEN_PORT=8687 \
+    LISTEN_HOST=0.0.0.0
 VOLUME ["/state"]
 EXPOSE 8687
 

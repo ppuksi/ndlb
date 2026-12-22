@@ -49,16 +49,19 @@ Bridge and services for a Navidrome + Lidarr library. Clients:
 
 ## Install
 
-Needs a Navidrome with a user, a Lidarr with an API key, Docker with Compose.
+Needs a Navidrome with a user, a Lidarr with an API key, Docker with Compose (v2, the
+`docker compose` plugin).
 
-1. `cp .env.example .env`
+1. `git clone https://github.com/ppuksi/ndlb && cd ndlb`, then `cp .env.example .env`
 2. Fill in `NAVIDROME_URL`, `NAVIDROME_USER`, `NAVIDROME_PASS`, `LIDARR_URL`, `LIDARR_API_KEY`,
-   `BRIDGE_TOKEN` (`openssl rand -hex 32`), `MB_API` (MusicBrainz contact string).
+   `BRIDGE_TOKEN` (`openssl rand -hex 32`), `MB_API` (MusicBrainz contact string, e.g.
+   `ndlb/0.2 (you@example.com)`).
    Set `BIND_ADDR=0.0.0.0` if the clients run on other machines (phone, desktop); it defaults
    to `127.0.0.1`, which only this machine can reach.
 3. `docker compose up -d --build`
-4. `curl -s localhost:8687/status`
-5. Client: build one of the two clients, then Settings -> ndlb -> Bridge URL
+4. `curl -s localhost:8687/status` (a JSON status; `"healthy": true` once the first Navidrome
+   sync has run)
+5. Client: install one of the two clients, then Settings -> ndlb -> Bridge URL
    (`http://host:8687`) and the same `BRIDGE_TOKEN`.
    - [tempus-ndlb](https://github.com/ppuksi/tempus-ndlb) (Android): an APK is attached to
      each release.
