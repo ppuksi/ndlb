@@ -8,7 +8,23 @@ date index).
 
 Pure Python standard library, one HTTP server, one worker thread that refreshes the sources.
 
-## Run
+## Docker (compose)
+
+In the ndlb compose file it sits behind the `gigs` profile:
+`docker compose --profile gigs up -d --build`. State is the `gigs-state` volume; how to
+reset it and the full setting list for a compose install are in `docs/SERVICES.md`. The
+compose file also points it at the bridge and musicdb (`GIGS_LIB_BRIDGE`, `GIGS_LIB_MUSICDB`)
+so line-up artists carry the owned/adjacent flag.
+
+By default the Finnish sources run (LinkedEvents, Tiketti, Klubitus, GoFestivals) plus the
+festival date index (`GIGS_FESTIVAL_COUNTRIES`, Europe). `GIGS_RA_AREAS` adds Resident
+Advisor; the area ids are integers and can be looked up with the public RA GraphQL endpoint:
+
+    curl -s -X POST https://ra.co/graphql -H 'Content-Type: application/json' \
+      -d '{"query":"{areas(searchTerm:\"Helsinki\"){id name}}"}'
+    # -> {"data":{"areas":[{"id":"407","name":"Helsinki"}]}}
+
+Bare run (no Docker):
 
     GIGS_HOME=/srv/gigs GIGS_PORT=8692 python3 gigs_server.py
 
@@ -20,9 +36,9 @@ first sync takes a minute or two; `GET /gigs/status` shows per-source health and
 | variable | default | meaning |
 |---|---|---|
 | `GIGS_HOME` / `GIGS_DB` / `GIGS_PORT` | `/srv/gigs`, `$GIGS_HOME/gigs.db`, `8692` | state, file, port |
-| `GIGS_HOME_LAT` / `GIGS_HOME_LON` / `GIGS_HOME_LABEL` | unset | default distance origin |
-| `GIGS_LIB_BRIDGE` / `GIGS_LIB_MUSICDB` | empty | bridge/musicdb URLs, to mark line-up artists you own |
-| `GIGS_RA_AREAS` | empty | Resident Advisor area ids (comma separated) |
+| `GIGS_HOME_LAT` / `GIGS_HOME_LON` / `GIGS_HOME_LABEL` | Helsinki (60.1699, 24.9384) | default distance origin |
+| `GIGS_LIB_BRIDGE` / `GIGS_LIB_MUSICDB` | empty (compose sets `http://bridge:8687`, `http://musicdb:8691`) | bridge/musicdb URLs, to mark line-up artists you own |
+| `GIGS_RA_AREAS` | empty | Resident Advisor area ids (comma separated integers; see the lookup above) |
 | `GIGS_FESTIVAL_COUNTRIES` | Europe list | countries for the festival date index |
 | `GIGS_FUTURE_DAYS` | 120 | how far ahead events are kept |
 | `TICKETMASTER_API_KEY` / `BANDSINTOWN_APP_ID` | empty | optional; used by the festival date lookup |

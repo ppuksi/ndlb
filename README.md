@@ -17,6 +17,8 @@ Bridge and services for a Navidrome + Lidarr library. Clients:
 | `musicdb/` | 8691 | cache for artists, discography, charts, mixes, remixes; background refresh | recommended |
 | `gigs/` | 8692 | gig and festival calendar | optional |
 
+How each service starts, what to configure and how to reset its state: `docs/SERVICES.md`.
+
 ## Features
 
 ![Artist page: request a missing album, 30s preview, remixes](docs/demo/artist.gif)
@@ -67,10 +69,11 @@ Needs a Navidrome with a user, a Lidarr with an API key, Docker with Compose (v2
      each release.
    - [feishin-ndlb](https://github.com/ppuksi/feishin-ndlb) (desktop): build from source
      (see its README; on a flatpak install the built `out/` replaces the app's `app.asar`).
-6. Optional Gigs service: `docker compose --profile gigs up -d --build`, and set
-   `GIGS_HOME_LAT` / `GIGS_HOME_LON` / `GIGS_HOME_LABEL` (your home location) plus at least
-   one source (`GIGS_RA_AREAS` for Resident Advisor area ids, or the festival index default)
-   in `.env`. Without a location and a source the Gigs tab stays empty. See `gigs/README.md`.
+6. Optional Gigs service: `docker compose --profile gigs up -d --build`. It starts with the
+   Finnish event sources (LinkedEvents, Tiketti, Klubitus, GoFestivals) and the European
+   festival index; add `GIGS_RA_AREAS` (Resident Advisor area ids) for RA coverage and set
+   `GIGS_HOME_LAT` / `GIGS_HOME_LON` / `GIGS_HOME_LABEL` for the distance sort (default
+   Helsinki). Setup, the RA id lookup and state/reset: `docs/SERVICES.md`.
 
 ## Exposure and auth
 
@@ -116,7 +119,9 @@ Common extras:
 - `MUSICDB_ENABLED=false`: no cache, every read is a live lookup. Slower.
 - `KIWIX_URL`: local Kiwix Wikipedia mirror for artist bios; without it the public Wikipedia API
   is used.
-- `GIGS_*`: gigs service config, see `gigs/README.md`.
+- `GIGS_*`: gigs service config, see `docs/SERVICES.md` and `gigs/README.md`.
+- `musicdb`: runs with the bridge in the compose file; env and API in `musicdb/README.md`,
+  compose notes in `docs/SERVICES.md`.
 - `DISCOGS_TOKEN` (or `DISCOGS_KEY` + `DISCOGS_SECRET`): Discogs lookups for missing albums
   and remix rows; without it those keys are skipped (or slower).
 - `OPENANY_API_KEY`: paid fallback gateway for 1001Tracklists tracklists when no phonefetch

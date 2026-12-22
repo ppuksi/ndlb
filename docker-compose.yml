@@ -51,6 +51,9 @@ services:
     environment:
       GIGS_HOME: /srv/gigs
       GIGS_PORT: "8692"
+      # so line-up artists carry the owned/adjacent flag
+      GIGS_LIB_BRIDGE: "http://bridge:8687"
+      GIGS_LIB_MUSICDB: "http://musicdb:8691"
     ports:
       - "${BIND_ADDR:-127.0.0.1}:8692:8692"
     volumes:

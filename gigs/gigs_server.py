@@ -32,9 +32,10 @@ BASE = os.environ.get("GIGS_HOME", "/srv/gigs")
 DB_PATH = os.environ.get("GIGS_DB", os.path.join(BASE, "gigs.db"))
 SCHEMA_PATH = os.environ.get("GIGS_SCHEMA", os.path.join(BASE, "gigs_schema.sql"))
 PORT = int(os.environ.get("GIGS_PORT", "8692"))
-HOME_LAT = float(os.environ.get("GIGS_HOME_LAT", "62.2417"))
-HOME_LON = float(os.environ.get("GIGS_HOME_LON", "25.7496"))
-HOME_LABEL = os.environ.get("GIGS_HOME_LABEL", "Jyväskylä")
+# Default origin when GIGS_HOME_* are unset: Helsinki (set your own in .env).
+HOME_LAT = float(os.environ.get("GIGS_HOME_LAT", "60.1699"))
+HOME_LON = float(os.environ.get("GIGS_HOME_LON", "24.9384"))
+HOME_LABEL = os.environ.get("GIGS_HOME_LABEL", "Helsinki")
 CACHE_TTL = int(os.environ.get("GIGS_CACHE_TTL", "300"))
 FUTURE_DAYS = int(os.environ.get("GIGS_FUTURE_DAYS", "180"))
 RA_AREAS = [x.strip() for x in os.environ.get("GIGS_RA_AREAS", "").split(",") if x.strip()]

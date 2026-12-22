@@ -6,7 +6,15 @@ Deezer and the other sources on every page view.
 
 Pure Python standard library, SQLite on disk, one HTTP server, one worker thread.
 
-## Run
+## Docker (compose)
+
+The ndlb compose file starts it together with the bridge (`docker compose up -d`); the bridge
+talks to it at `http://musicdb:8691` (`MUSICDB_URL` is set in the compose file). Its state is
+the `musicdb-state` volume (`/srv/musicdb/music.db`); `docker compose down -v` removes the
+volumes too. `MUSICDB_ENABLED=false` in `.env` makes the bridge skip it and do live lookups.
+Start/stop/reset details: `docs/SERVICES.md`.
+
+Bare run (no Docker):
 
     MUSICDB_HOME=/srv/musicdb MUSICDB_PORT=8691 python3 musicdb_server.py
 
