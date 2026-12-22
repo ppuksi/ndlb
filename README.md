@@ -3,8 +3,9 @@
 Integration of Navidrome, Lidarr, Tempus and Feishin. Players can check charts, DJ sets, remixes,
 gigs, missing albums and one-tap fetch the missing items.
 
-Bridge and services for a Navidrome + Lidarr library. Clients: `feishin-ndlb` (desktop) and
-`tempus-ndlb` (Android), each in its own repo.
+Bridge and services for a Navidrome + Lidarr library. Clients:
+[feishin-ndlb](https://github.com/ppuksi/feishin-ndlb) (desktop) and
+[tempus-ndlb](https://github.com/ppuksi/tempus-ndlb) (Android), each in its own repo.
 
 ![Discover page: similar artists, artist cards, top songs, similar songs](docs/demo/discover.gif)
 
@@ -30,9 +31,12 @@ Bridge and services for a Navidrome + Lidarr library. Clients: `feishin-ndlb` (d
 
 - **Discover**: similar artists and albums, genre hub, artist page (discography, missing albums),
   catalogue search
-- **Top Lists**: charts with owned / missing flags
+- **Top Lists**: charts with owned / missing flags. 30 of the 45 chart lanes work out of the
+  box (Deezer genre charts and playlists, Spotify via kworb, Hardstyle.com); the Beatport and
+  Traxsource lanes need a page fetcher you run yourself (see `docs/OPTIONAL-FETCHERS.md`)
 - **DJ Sets**: DJ set and remix search, weekly shows, collections, mixed bag
-- **Gigs & Festivals**: gigs and festivals around a chosen location
+- **Gigs & Festivals**: gigs and festivals around a chosen location (optional service: starts
+  with the `gigs` compose profile, see Install)
 - **Requests**: album, discography, or a single track
 - **Missing albums**: artist page, MusicBrainz discography against the library
 
@@ -42,12 +46,43 @@ Needs a Navidrome with a user, a Lidarr with an API key, Docker with Compose.
 
 1. `cp .env.example .env`
 2. Fill in `NAVIDROME_URL`, `NAVIDROME_USER`, `NAVIDROME_PASS`, `LIDARR_URL`, `LIDARR_API_KEY`,
-   `BRIDGE_TOKEN`, `MB_API` (MusicBrainz contact string).
+   `BRIDGE_TOKEN` (`openssl rand -hex 32`), `MB_API` (MusicBrainz contact string).
+   Set `BIND_ADDR=0.0.0.0` if the clients run on other machines (phone, desktop); it defaults
+   to `127.0.0.1`, which only this machine can reach.
 3. `docker compose up -d --build`
 4. `curl -s localhost:8687/status`
-5. Client: Settings -> ndlb -> Bridge URL (`http://host:8687`) and the same `BRIDGE_TOKEN`.
+5. Client: build one of the two clients, then Settings -> ndlb -> Bridge URL
+   (`http://host:8687`) and the same `BRIDGE_TOKEN`.
+   - [tempus-ndlb](https://github.com/ppuksi/tempus-ndlb) (Android): an APK is attached to
+     each release.
+   - [feishin-ndlb](https://github.com/ppuksi/feishin-ndlb) (desktop): build from source
+     (see its README; on a flatpak install the built `out/` replaces the app's `app.asar`).
+6. Optional Gigs service: `docker compose --profile gigs up -d --build`, and set
+   `GIGS_HOME_LAT` / `GIGS_HOME_LON` / `GIGS_HOME_LABEL` (your home location) plus at least
+   one source (`GIGS_RA_AREAS` for Resident Advisor area ids, or the festival index default)
+   in `.env`. Without a location and a source the Gigs tab stays empty. See `gigs/README.md`.
 
-Ports 8687, 8691, 8692 are LAN only. Do not expose them to the internet.
+## Exposure and auth
+
+The compose file publishes the ports on `127.0.0.1` unless `BIND_ADDR` is set. Docker's
+published ports bypass the host firewall (ufw/iptables), so `BIND_ADDR=0.0.0.0` means every
+interface on that host, and on a VPS that is the internet. Do not do that without a firewall
+or a VPN in front.
+
+- **POST** routes (`/sync` `/reap` `/request` `/request-discography` `/request-artist`
+  `/escalate` `/mix-fetch` `/track` `/follow` `/mix-feeds`) need `X-NDLB-Token` or an
+  `Origin` on `ALLOWED_ORIGINS`. A loopback caller with no `Origin` is accepted too, so
+  `curl` from the host works; do not put a reverse proxy in front of the bridge, because
+  then every caller looks like loopback.
+- **GET** reads are open on the LAN (the clients read without a token), except `/libpreview`,
+  which returns a Navidrome credential URL and needs the same guard as the POSTs. Open reads
+  include library contents (`/missing`, `/history`, `/recent`, `/artist`). The bind default
+  and the CORS rule below are what keep them private.
+- **CORS**: an answer carries `Access-Control-Allow-Origin` only for an `Origin` listed in
+  `ALLOWED_ORIGINS`; there is no wildcard, and a preflight from any other origin is refused.
+  Set `ALLOWED_ORIGINS` to your Navidrome origin if you use the browser panel.
+- **Startup**: the bridge refuses to start when `BRIDGE_TOKEN` and `ALLOWED_ORIGINS` are both
+  empty, and logs its bind address and auth mode on boot.
 
 ## Configuration
 
@@ -57,8 +92,11 @@ Necessary:
 |---|---|
 | `NAVIDROME_URL` / `NAVIDROME_USER` / `NAVIDROME_PASS` | library |
 | `LIDARR_URL` / `LIDARR_API_KEY` | missing albums, request queue |
-| `BRIDGE_TOKEN` | required on client POSTs (`X-NDLB-Token`) |
+| `BRIDGE_TOKEN` | shared secret on client POSTs and `/libpreview` (`X-NDLB-Token`) |
+| `ALLOWED_ORIGINS` | browser origins allowed to read answers and POST without the token (the panel) |
 | `MB_API` | MusicBrainz user-agent contact string |
+| `BIND_ADDR` | host address the compose ports are published on (default `127.0.0.1`) |
+| `LISTEN_HOST` | bind address inside the process (default `127.0.0.1`, compose sets `0.0.0.0`) |
 
 Everything else: `docs/ARCHITECTURE.md` (pacing, TTLs, optional services).
 
@@ -75,7 +113,7 @@ GET: `/status` `/db-status` `/missing` `/importable` `/discover` `/similar` `/si
 `/genre-hub` `/artist` `/release-group` `/top-songs` `/similar-songs` `/latest` `/dj-sets`
 `/recent` `/shows` `/adjacent-artists` `/tracklist` `/search` `/genre` `/search-tracks`
 `/charts` `/remixes` `/mixes` `/lib-mixes` `/mix-meta` `/mix-job` `/preview` `/movers`
-`/history` `/libpreview` `/artist-image` `/mix-engines` `/mix-feeds` `/follow`.
+`/history` `/libpreview` `/artist-image` `/cover` `/mix-engines` `/mix-feeds` `/follow`.
 
 POST (token guarded): `/sync` `/reap` `/request` `/request-discography` `/request-artist`
 `/escalate` `/mix-fetch` `/track` `/follow` `/mix-feeds`.
@@ -92,11 +130,15 @@ Field reference: `docs/DISCOVER-CONTRACT.md`.
 python3 -m unittest discover -s tests -v
 ```
 
+`tests/test_bridge_auth.py` starts the bridge handler in-process (no Navidrome or Lidarr
+needed) and checks the access rules: boot refusal with no token and no origins, `/libpreview`
+403 without a token, a disallowed `Origin` POST 403, preflight refused for an unknown origin,
+no wildcard `Access-Control-Allow-Origin`, and a non-JSON `Content-Type` refused with 415.
+
 `tests/test_services.py` starts the gigs service and the musicdb cache on a scratch directory
 and a free port, then checks a handful of routes over HTTP: status and event sections, a
 hand-kept festival date round trip, saved locations, an empty-library read, and the token
-guard on POST. No network and no Navidrome/Lidarr needed; the bridge itself is not started
-here (its routes need a library).
+guard on POST. No network and no Navidrome/Lidarr needed.
 
 ## Mix sources
 
@@ -116,12 +158,18 @@ here (its routes need a library).
 
 ## Chart parsers
 
-Parsers included. Fetchers not included (`docs/OPTIONAL-FETCHERS.md`). Without a fetcher the
-chart rows stay empty, the rest works.
+Parsers are included and fetchers are not (`docs/OPTIONAL-FETCHERS.md`). Lanes that work
+without a fetcher: the 16 Deezer genre charts (`kind=chart`), the 8 Deezer playlist lanes
+(`kind=playlist`), the 4 Spotify charts read from kworb.net and the 2 Hardstyle.com top-100
+pages (plain HTTP GET inside the bridge). The 15 lanes that need a fetcher (browserfetch):
+12 Beatport top-100s, Beatport top-100 releases and 2 Traxsource lists. Without a fetcher
+those 15 stay empty and the rest works.
 
 ## Licence and credits
 
 MIT, see `LICENSE`. Clients are GPL-3.0 forks of their upstream projects.
+
+API rules the bridge is audited against: `docs/API-PRACTICES.md`.
 
 Metadata: MusicBrainz, Deezer, iTunes, Discogs, ListenBrainz, Wikipedia / Wikidata, Cover Art
 Archive. Keep the default pacing.

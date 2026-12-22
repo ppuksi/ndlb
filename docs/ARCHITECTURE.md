@@ -36,8 +36,10 @@ The bridge reads a lot of TTL and pacing knobs; the ones that matter for a new i
 | `NAVIDROME_URL` `NAVIDROME_USER` `NAVIDROME_PASS` | (required) | Subsonic/Navidrome API + user |
 | `LIDARR_URL` `LIDARR_API_KEY` | (required) | Lidarr base URL and key |
 | `MB_API` | (required by etiquette) | contact string for the MusicBrainz User-Agent |
-| `BRIDGE_TOKEN` | empty | if set, every POST must carry `X-NDLB-Token`; loopback POSTs with no Origin are allowed |
-| `ALLOWED_ORIGINS` | empty | comma-separated browser origins allowed to POST without a token (the Electron renderer, the panel) |
+| `BRIDGE_TOKEN` | empty (and then `ALLOWED_ORIGINS` must be set) | every POST and `/libpreview` must carry `X-NDLB-Token`; the bridge refuses to start when this and `ALLOWED_ORIGINS` are both empty; loopback POSTs with no Origin are allowed |
+| `ALLOWED_ORIGINS` | empty | comma-separated browser origins allowed to READ answers (CORS, echoed exactly, never `*`) and to POST without a token |
+| `LISTEN_HOST` | `127.0.0.1` | bind address of the bridge process (compose sets `0.0.0.0` inside the container; the host exposure is `BIND_ADDR`) |
+| `BIND_ADDR` | `127.0.0.1` | compose-only: host address the ports are published on |
 | `LISTEN_PORT` | 8687 | bridge port |
 | `STATE_DIR` | `/state` | caches and the discovery DB |
 | `DISCOGS_TOKEN` | empty | optional Discogs lookups |
@@ -53,7 +55,8 @@ The bridge reads a lot of TTL and pacing knobs; the ones that matter for a new i
 | `ITUNES_MIX_TTL` | 21600 | seconds an iTunes Search answer is cached (calls are paced 3.2 s apart) |
 | `PHONEFETCH_URL` `PHONEFETCH_TOKEN` | empty | optional, a second page fetcher |
 | `DISCOVER_ENABLED` `DISCOVER_LIMIT` `DISCOVER_TTL` | true | discovery fan-out limits |
-| `MB_MIN_INTERVAL` `LOOKUP_DELAY_SECONDS` `MAX_BACKOFF_SECONDS` | 1.5 / paced | rate limiting of upstream calls. Keep these honest. |
+| `MB_MIN_INTERVAL` | 1.2 | seconds between MusicBrainz calls (shared limiter) |
+| `LOOKUP_DELAY_SECONDS` `MAX_BACKOFF_SECONDS` | 0.5 / 21600 | Lidarr lookup pacing and name backoff |
 
 musicdb uses the `MUSICDB_*` namespace (`MUSICDB_HOME`, `MUSICDB_DB`, `MUSICDB_PORT`,
 `MUSICDB_TOKEN_FILE`, TTL and interval knobs, plus Navidrome credentials and the optional
@@ -75,8 +78,15 @@ Every service-to-service call carries a header token:
 | bridge → browserfetch | `X-BF-Token` |
 | bridge → phonefetch | `X-PF-Token` |
 
-A callee with no configured token accepts loopback unauthenticated. Never expose these ports
-to the internet; put a VPN or a reverse proxy with auth in front if remote access is needed.
+A callee with no configured token accepts loopback unauthenticated. The bridge itself does
+not: it refuses to start with no token and no origin allowlist. A loopback peer with no
+Origin is accepted on the bridge as well, so do not put a reverse proxy in front of it: a
+proxy on the same host makes every internet caller look like loopback. Never expose these
+ports to the internet; put a VPN in front if remote access is needed.
+
+Request rules on the bridge: POST bodies must be `Content-Type: application/json`, at most
+64 KB, and a JSON object; a wrong content type is 415, a bad size 400/413. A POST-only path
+requested with GET is 405. Client-visible errors are a fixed line; the detail goes to the log.
 
 ## API surface
 
@@ -84,7 +94,7 @@ GET reads (all idempotent):
 
 - library: `/missing` `/importable` `/latest` `/recent` `/search` `/search-tracks` `/genre` `/movers` `/history`
 - discovery: `/discover` `/similar` `/similar-albums` `/genre-hub` `/adjacent-artists`
-- artist: `/artist` `/release-group` `/top-songs` `/similar-songs` `/artist-image`
+- artist: `/artist` `/release-group` `/top-songs` `/similar-songs` `/artist-image` `/cover`
 - listening: `/charts` `/remixes` `/dj-sets` `/mixes` `/lib-mixes` `/shows` `/tracklist`
   `/mix-meta` `/mix-job` `/preview` `/libpreview`
 - mix engines: `/mix-engines` (engines + perSource + feeds), `/mix-feeds` (the podcast engine's
@@ -111,5 +121,7 @@ Upstream services are shared, rate-limited public APIs. The bridge paces MusicBr
 (`MB_MIN_INTERVAL`), holds a per-request backoff, and caches every discovery read in
 `discover.db` with per-kind retention (`DB_RETENTION_*`). The mix engines keep their own
 small caches: RSS feeds `PODCAST_MIX_TTL`, iTunes Search `ITUNES_MIX_TTL` with the API calls
-serialised at one per 3.2 s (about the 20/min the Search API allows). Chart warming is off by default
-(`CHARTS_WARM_ENABLED=false`); turn it on only on a box you do not mind running warm.
+serialised at one per 3.2 s (about the 20/min the Search API allows). Chart warming is on by
+default (`CHARTS_WARM_ENABLED=1`); a background worker refreshes every chart lane twice a day,
+so a cold chart answers `pending: true` first and the list follows. Set `CHARTS_WARM_ENABLED=0`
+if you do not want the bridge running warm; the 15 fetcher-backed lanes then stay empty.

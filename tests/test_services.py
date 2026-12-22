@@ -6,7 +6,7 @@
 Stdlib only. Each test class starts one service on a scratch state directory and a free port,
 waits for its health route, then exercises a few routes over HTTP. No network: the festival
 index is switched off for the gigs run. The bridge needs a Navidrome and a Lidarr, so it is
-not started here; its routes are documented in docs/DISCOVER-CONTRACT.md.
+not started here; its routes are documented in docs/DISCOVER-CONTRACT.md; its access rules are tested in test_bridge_auth.py.
 """
 import json
 import os

@@ -38,6 +38,7 @@ import urllib.parse
 import urllib.request
 import unicodedata
 import uuid
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 log = logging.getLogger("bridge")
@@ -78,18 +79,29 @@ REFRESH_SECONDS = int(os.environ.get("REFRESH_SECONDS", "900"))
 # album behind them. Zero disables this entirely.
 STALLED_HOURS = float(os.environ.get("STALLED_HOURS", "6"))
 LISTEN_PORT = int(os.environ.get("LISTEN_PORT", "8687"))
+# Loopback by default: the compose file publishes the port on 127.0.0.1 unless BIND_ADDR is
+# set, so a fresh install is not reachable from the LAN or the internet until asked for.
+LISTEN_HOST = os.environ.get("LISTEN_HOST", "127.0.0.1").strip() or "127.0.0.1"
 
-# --- estate patch 2026-12-18 (Cassandra audit item c) -------------------------------
-# The bridge has no authentication and the audit measured that a cross-origin preflight
-# is approved for any page on the LAN, so a random web page could POST /request and
-# start downloads.  POSTs now need an Origin on the allowlist, or a loopback caller
-# with no Origin at all (curl from inside the container/host).  GET endpoints and the
-# /userscript.js, /panel.user.js routes stay as they were.
+# --- access control ------------------------------------------------------------------
+# POSTs need one of: an Origin on ALLOWED_ORIGINS, a caller carrying X-NDLB-Token, or a
+# loopback caller with no Origin at all (curl from inside the container/host).  Browsers may
+# only READ an answer whose Origin is on the allowlist: the bridge never sends a wildcard
+# Access-Control-Allow-Origin.  Native clients send no Origin, so the allowlist is only
+# needed for the browser panel (which runs on Navidrome's origin).  GET reads are open on the
+# LAN by design; the README lists them, and the default bind keeps them off other machines.
 ALLOWED_ORIGINS = {o.strip().rstrip("/") for o in os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()}
 
-# Shared secret for non-browser clients (the Feishin build sends it as X-NDLB-Token). When set,
+# Shared secret for non-browser clients (the clients send it as X-NDLB-Token). When set,
 # a POST carrying the token is accepted regardless of Origin; the Origin allowlist still works.
 BRIDGE_TOKEN = os.environ.get("BRIDGE_TOKEN", "").strip()
+
+# Fail closed: with no token and no origin allowlist there would be no guard at all (a page
+# on the LAN could POST /request and start downloads), so main() refuses to start.
+BOOT_REFUSAL = "" if (BRIDGE_TOKEN or ALLOWED_ORIGINS) else (
+    "refusing to start: set BRIDGE_TOKEN (the X-NDLB-Token shared secret) and/or "
+    "ALLOWED_ORIGINS; with both empty every POST and the /libpreview credential URL would "
+    "be open. Generate a token with: openssl rand -hex 32")
 STATE_DIR = os.environ.get("STATE_DIR", "/state")
 
 # --- persistent Discover store (SQLite), 2026-12-19 ---
@@ -112,32 +124,39 @@ DB_QUEUE_MAX = int(os.environ.get("DB_QUEUE_MAX", "64"))
 # Stale-fallback retention windows (seconds; env-tunable in days). The background
 # loop uses the shorter, per-kind normal TTL from the module's own constants.
 DB_RETENTION = {
-    "artist": float(os.environ.get("DB_RETENTION_ARTIST", "30")) * 86400,
-    "artist_resolve": float(os.environ.get("DB_RETENTION_ARTIST_RESOLVE", "30")) * 86400,
+    "artist": float(os.environ.get("DB_RETENTION_ARTIST", "365")) * 86400,
+    "artist_resolve": float(os.environ.get("DB_RETENTION_ARTIST_RESOLVE", "365")) * 86400,
     "top_songs": float(os.environ.get("DB_RETENTION_TOP_SONGS", "14")) * 86400,
-    "remixes": float(os.environ.get("DB_RETENTION_REMIXES", "14")) * 86400,
+    # remix rows are cheap static facts: kept indefinitely (owner 2026-12-22); 100 years
+    # stands in for forever without depending on float("inf") anywhere in the SQL math.
+    "remixes": float(os.environ.get("DB_RETENTION_REMIXES", str(100 * 365))) * 86400,
     "genre": float(os.environ.get("DB_RETENTION_GENRE", "14")) * 86400,
-    "mixes": float(os.environ.get("DB_RETENTION_MIXES", "3")) * 86400,
-    "lib_mixes": float(os.environ.get("DB_RETENTION_LIB_MIXES", "1")) * 86400,
+    "mixes": float(os.environ.get("DB_RETENTION_MIXES", "90")) * 86400,
+    "lib_mixes": float(os.environ.get("DB_RETENTION_LIB_MIXES", "30")) * 86400,
     "search_tracks": float(os.environ.get("DB_RETENTION_SEARCH_TRACKS", "1")) * 86400,
-    "bio": float(os.environ.get("DB_RETENTION_BIO", "30")) * 86400,
+    "bio": float(os.environ.get("DB_RETENTION_BIO", "365")) * 86400,
     "missing": float(os.environ.get("DB_RETENTION_MISSING", "14")) * 86400,
     # chart rows are refreshed in the background every few hours; keep them long enough that a
     # quiet night never turns a click into a live render
     "chart": float(os.environ.get("DB_RETENTION_CHART", "30")) * 86400,
-    "similar_songs": float(os.environ.get("DB_RETENTION_SIMILAR_SONGS", "7")) * 86400,
-    "discogs_artist": float(os.environ.get("DB_RETENTION_DISCOGS", "60")) * 86400,
-    "discogs_disc": float(os.environ.get("DB_RETENTION_DISCOGS", "60")) * 86400,
-    "mb_name": float(os.environ.get("DB_RETENTION_MB_NAME", "60")) * 86400,
+    "similar_songs": float(os.environ.get("DB_RETENTION_SIMILAR_SONGS", "90")) * 86400,
+    # identity facts (MBID <-> Discogs id, MB name lookups): kept forever (owner 2026-12-22)
+    "discogs_artist": float(os.environ.get("DB_RETENTION_DISCOGS", str(100 * 365))) * 86400,
+    "discogs_disc": float(os.environ.get("DB_RETENTION_DISCOGS", str(100 * 365))) * 86400,
+    "mb_name": float(os.environ.get("DB_RETENTION_MB_NAME", str(100 * 365))) * 86400,
     "latest": float(os.environ.get("DB_RETENTION_LATEST", "3")) * 86400,
-    "dj_sets": float(os.environ.get("DB_RETENTION_DJ_SETS", "7")) * 86400,
+    "dj_sets": float(os.environ.get("DB_RETENTION_DJ_SETS", "30")) * 86400,
     "recent": float(os.environ.get("DB_RETENTION_RECENT", "1")) * 86400,
     "shows": float(os.environ.get("DB_RETENTION_SHOWS", "7")) * 86400,
     "adjacent": float(os.environ.get("DB_RETENTION_ADJACENT", "7")) * 86400,
-    "tracklist": float(os.environ.get("DB_RETENTION_TRACKLIST", "30")) * 86400,
-    "tracklist1001": float(os.environ.get("DB_RETENTION_TRACKLIST1001", "30")) * 86400,
-    "tl_line": float(os.environ.get("DB_RETENTION_TL_LINE", "30")) * 86400,
+    # a fetched tracklist is a stored fact over static music: kept forever (owner 2026-12-22);
+    # 100 years ~= forever. The expensive scrape is never redone because the row aged out.
+    "tracklist": float(os.environ.get("DB_RETENTION_TRACKLIST", str(100 * 365))) * 86400,
+    "tracklist1001": float(os.environ.get("DB_RETENTION_TRACKLIST1001", str(100 * 365))) * 86400,
+    "tl_line": float(os.environ.get("DB_RETENTION_TL_LINE", str(100 * 365))) * 86400,
 }
+DB_KEEP_FOREVER = ("remixes", "tracklist", "tracklist1001", "tl_line", "discogs_artist",
+                   "discogs_disc", "mb_name")   # cheap static facts: never pruned or capped
 _DB_LOCK = threading.Lock()
 _DB_CONN = [None]
 DB_CONN_FAIL_TTL = float(os.environ.get("DB_CONN_FAIL_TTL", "60"))
@@ -279,7 +298,7 @@ def _db_normal_ttl(kind: str) -> float:
         "artist": ARTIST_TTL,
         "artist_resolve": ARTIST_RESOLVE_TTL,
         "top_songs": TOP_SONGS_TTL,
-        "remixes": _REMIX_TTL,
+        "remixes": 100 * 365 * 86400.0,   # kept forever: a stored remix answer is never "stale"
         "genre": GENRE_TTL,
         "mixes": _MIXCLOUD_TTL,
         "lib_mixes": _LIBMIX_TTL,
@@ -288,6 +307,9 @@ def _db_normal_ttl(kind: str) -> float:
         # The missing-albums list is a stored fact, not a 10 min cache: 7 days fresh, 14 days
         # stale-while-revalidate, dropped explicitly when something lands or is requested.
         "missing": 7 * 86400.0,
+        # a stored tracklist is a static fact over the set: year-long, negative answers retry sooner
+        "tracklist": TRACKLIST_TTL,
+        "dj_sets": DJ_SETS_TTL,
     }.get(kind, 86400.0)
 
 
@@ -454,24 +476,89 @@ def _db_hot_candidates() -> list[tuple[str, str, str]]:
 
 
 def _db_prune() -> None:
-    """Growth control: drop old rows, cap the table, keep the refresh log bounded."""
+    """Growth control: prune each kind on its OWN window, cap the table, bound the refresh log.
+
+    Per-kind (owner 2026-12-22): a kind with a DB_RETENTION window is pruned on that window.
+    Before this the whole table died at DB_RETENTION_DAYS (120 d) whatever its kind, so
+    tracklist's 365 d never held and 1-day kinds lingered 120 d. DB_KEEP_FOREVER kinds are cheap
+    static facts: never pruned, and the DB_MAX_ROWS cap never eats them.
+    """
     conn = _db_conn()
     if conn is None:
         return
     with _DB_LOCK:
         try:
-            conn.execute("DELETE FROM entities WHERE COALESCE(last_hit_at, fetched_at) < ?",
-                         (time.time() - DB_RETENTION_DAYS * 86400,))
+            now = time.time()
+            for (kind,) in conn.execute("SELECT DISTINCT kind FROM entities").fetchall():
+                if kind in DB_KEEP_FOREVER:
+                    continue
+                cut = now - DB_RETENTION.get(kind, DB_RETENTION_DAYS * 86400)
+                conn.execute("DELETE FROM entities WHERE kind=? "
+                             "AND COALESCE(last_hit_at, fetched_at) < ?", (kind, cut))
             total = conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
             if total > DB_MAX_ROWS:
+                marks = ",".join("?" * len(DB_KEEP_FOREVER))
                 conn.execute("DELETE FROM entities WHERE (kind, key) IN ("
-                             "SELECT kind, key FROM entities "
+                             "SELECT kind, key FROM entities WHERE kind NOT IN (" + marks + ") "
                              "ORDER BY COALESCE(last_hit_at, fetched_at) ASC LIMIT ?)",
-                             (total - DB_MAX_ROWS,))
-            conn.execute("DELETE FROM refresh_log WHERE at < ?", (time.time() - 30 * 86400,))
+                             (*DB_KEEP_FOREVER, total - DB_MAX_ROWS))
+            conn.execute("DELETE FROM refresh_log WHERE at < ?", (now - 30 * 86400,))
             conn.commit()
         except Exception as exc:  # noqa: BLE001
             log.warning("discover db prune failed: %s", exc)
+
+
+TRACKLIST_WARM_BATCH = int(os.environ.get("TRACKLIST_WARM_BATCH", "2"))
+
+
+def _warm_owned_tracklists(batch: int | None = None) -> int:
+    """Owned DJ sets get their tracklist fetched into the DB ahead of the first click.
+
+    Runs inside the existing DB refresh loop (every DB_REFRESH_INTERVAL s) a couple of sets at
+    a time, so the paced 1001Tracklists/description lookups never pile up. A set whose stored
+    tracklist is still fresh (TRACKLIST_TTL for a hit, TRACKLIST_NEG_TTL for a miss) is skipped;
+    the loop therefore walks the owned shelf once and then only picks up new sets.
+    """
+    limit = TRACKLIST_WARM_BATCH if batch is None else batch
+    if limit <= 0:
+        return 0
+    try:
+        items = all_dj_sets(limit=400).get("items") or []
+    except Exception as exc:  # noqa: BLE001 - the shelf itself can be cold
+        log.debug("tracklist warm: dj-sets shelf unavailable: %s", exc)
+        return 0
+    now = time.time()
+    done = 0
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        album_id = str(it.get("albumId") or "")
+        if not album_id:
+            continue
+        key = "v4:al:" + album_id
+        try:
+            hit = _db_load("tracklist", key)
+        except Exception:  # noqa: BLE001
+            continue
+        if hit is not None and isinstance(hit[0], dict):
+            ttl = TRACKLIST_TTL if (hit[0].get("lines") or []) else TRACKLIST_NEG_TTL
+            if now - float(hit[1]) < ttl:
+                continue
+        try:
+            out = tracklist(album_id=album_id, title=str(it.get("name") or ""),
+                            artist=str(it.get("artist") or ""),
+                            duration_sec=int(it.get("durationSec") or 0) or 0, refresh=True)
+            _db_log_refresh("tracklist", key, True,
+                            "owned set: source=%s lines=%d" % (out.get("source"),
+                                                               len(out.get("lines") or [])))
+            done += 1
+            time.sleep(DB_REFRESH_PACE)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("tracklist warm for album %s failed: %s", album_id, exc)
+            _db_log_refresh("tracklist", key, False, str(exc)[:160])
+        if done >= limit:
+            break
+    return done
 
 
 def _db_refresh_once() -> None:
@@ -479,6 +566,10 @@ def _db_refresh_once() -> None:
         ok, detail = _db_refresh_entity(kind, key, label)
         _db_log_refresh(kind, key, ok, detail)
         time.sleep(DB_REFRESH_PACE)  # existing MB/Deezer pacing is inside the callers
+    try:
+        _warm_owned_tracklists()
+    except Exception:  # noqa: BLE001 - never let the warm step break the refresh loop
+        log.warning("owned tracklist warm step failed", exc_info=True)
     _db_prune()
 
 
@@ -511,10 +602,10 @@ def db_status() -> dict:
         size = os.path.getsize(DB_PATH)
     except OSError:
         size = 0
-    return {"path": DB_PATH, "sizeBytes": size, "counts": counts,
+    return {"sizeBytes": size, "counts": counts,
             "total": sum(counts.values()),
             "lastRefreshes": [{"at": r[0], "kind": r[1], "key": r[2],
-                               "ok": bool(r[3]), "detail": r[4]} for r in last],
+                               "ok": bool(r[3])} for r in last],
             "refreshEnabled": bool(DB_REFRESH_ENABLED), "intervalSec": DB_REFRESH_INTERVAL,
             "oldest": oldest, "newest": newest}
 
@@ -759,12 +850,16 @@ def userscript(public_url: str) -> str:
 _DISCOGS_LAST = [0.0]
 
 
+_DISCOGS_LOCK = threading.Lock()
+
+
 def discogs_get(path: str) -> dict:
     """Call Discogs, throttled, identifying ourselves as it requires."""
-    wait = DISCOGS_MIN_INTERVAL - (time.monotonic() - _DISCOGS_LAST[0])
-    if wait > 0:
-        time.sleep(wait)
-    _DISCOGS_LAST[0] = time.monotonic()
+    with _DISCOGS_LOCK:            # per process; two hosts can still overlap (audit F7)
+        wait = DISCOGS_MIN_INTERVAL - (time.monotonic() - _DISCOGS_LAST[0])
+        if wait > 0:
+            time.sleep(wait)
+        _DISCOGS_LAST[0] = time.monotonic()
     headers = {"User-Agent": MB_USER_AGENT}
     if DISCOGS_KEY and DISCOGS_SECRET:
         headers["Authorization"] = f"Discogs key={DISCOGS_KEY}, secret={DISCOGS_SECRET}"
@@ -1213,6 +1308,7 @@ def _missing_albums_uncached(nd_artist_id: str, force_discogs: bool = False) -> 
 
     if match is None:
         return {"artist": name, "monitored": False, "owned": len(owned), "missing": [],
+                "generatedAt": int(time.time()),
                 "hint": ("starred, but Lidarr has not imported it yet" if mbid
                          else "not monitored yet — star this artist in Navidrome")}
 
@@ -1344,7 +1440,7 @@ def _missing_albums_uncached(nd_artist_id: str, force_discogs: bool = False) -> 
             # should be able to say how much, and a count nobody can see is
             # indistinguishable from a bug.
             "discogsPressingsHidden": pressings,
-            "missing": missing, "held": held}
+            "missing": missing, "held": held, "generatedAt": int(time.time())}
 
 
 def _missing_cache_persist() -> None:
@@ -1705,7 +1801,8 @@ def request_discography(nd_artist_id: str, include_requested: bool = False) -> d
             # and must keep its monitoring.
             if str(album_id) not in _load(REQUESTED_PATH, {}):
                 unmonitor_album(int(album_id))
-            failed.append({"title": title, "error": f"{type(exc).__name__}: {exc}"})
+            log.warning("request failed for %r: %s: %s", title, type(exc).__name__, exc)
+            failed.append({"title": title, "error": "lookup failed"})
 
     if album_ids:
         try:
@@ -2343,7 +2440,8 @@ def request_artist_by_mbid(mbid: str) -> dict:
                 failed.append({"title": title, "error": "could not keep it monitored"})
                 continue
         except FETCH_ERRORS as exc:
-            failed.append({"title": title, "error": f"{type(exc).__name__}: {exc}"})
+            log.warning("request failed for %r: %s: %s", title, type(exc).__name__, exc)
+            failed.append({"title": title, "error": "lookup failed"})
             continue
         album_ids.append(int(aid))
         to_remember.append((int(aid), album.get("foreignAlbumId"), title))
@@ -2445,6 +2543,183 @@ def _mb_get(path: str, params: dict) -> dict:
     return payload
 
 
+_REFRESH_INFLIGHT: set[tuple] = set()
+_REFRESH_LOCK = threading.Lock()
+
+
+def _kick_async(key: tuple, fn, *args) -> None:
+    """Run `fn(*args)` on a daemon thread, single-flight per key.
+
+    The request path must never wait on MusicBrainz: a cold /artist fetch measured 120 s+ and a
+    cold /release-group fetch 13-79 s while MB was slow (2026-12-21). The route answers `pending`
+    (or the cached copy) at once and this fills the cache in the background; the client polls.
+    """
+    with _REFRESH_LOCK:
+        if key in _REFRESH_INFLIGHT:
+            return
+        _REFRESH_INFLIGHT.add(key)
+
+    def _run() -> None:
+        try:
+            fn(*args)
+        except Exception as exc:  # noqa: BLE001 - a background fill must never crash the worker
+            log.warning("background refresh %s failed: %s", key, exc)
+        finally:
+            with _REFRESH_LOCK:
+                _REFRESH_INFLIGHT.discard(key)
+
+    threading.Thread(
+        target=_run,
+        name="refresh-" + "-".join(str(k)[:12] for k in key),
+        daemon=True,
+    ).start()
+
+
+# --- cover art proxy: /cover?rg=<release-group mbid>&size=250&artist=&title= -------------------
+# coverartarchive answers a front-250 through a 307 to archive.org: 4-11 s from this network, and
+# nothing at all for many release groups (the tiles showed a broken image). The bridge fetches it
+# once, falls back to Deezer then iTunes, and serves the cached bytes from disk after that.
+_COVER_DIR = Path(STATE_DIR) / "covers"
+_COVER_LOCK = threading.Lock()
+COVER_TIMEOUT = float(os.environ.get("COVER_TIMEOUT", "6"))
+COVER_FALLBACK_TIMEOUT = float(os.environ.get("COVER_FALLBACK_TIMEOUT", "6"))
+COVER_MISS_TTL = float(os.environ.get("COVER_MISS_TTL", str(6 * 3600)))
+
+
+def _cover_bytes_from(url: str, timeout: float) -> tuple[bytes, str] | None:
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": DISCOVER_UA, "Accept": "image/*"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            body = resp.read(8_000_000)
+        if body and ctype.startswith("image/"):
+            return body, ctype
+    except Exception as exc:  # noqa: BLE001 - a missing cover is not an error
+        log.info("cover fetch failed for %s: %s", url, exc)
+    return None
+
+
+def _same_artist(a: str, b: str) -> bool:
+    left, right = norm_title(a or ""), norm_title(b or "")
+    if not left or not right:
+        return False
+    return left == right or left in right or right in left
+
+
+def _cover_deezer(artist: str, title: str) -> tuple[bytes, str] | None:
+    """Deezer album search: a plain "artist title" query works where field syntax returns 0."""
+    try:
+        q = urllib.parse.quote(f"{artist} {title}")
+        req = urllib.request.Request(
+            f"https://api.deezer.com/search/album?q={q}&limit=8",
+            headers={"User-Agent": DISCOVER_UA},
+        )
+        with urllib.request.urlopen(req, timeout=COVER_FALLBACK_TIMEOUT) as resp:
+            payload = json.loads(resp.read().decode() or "{}")
+    except Exception as exc:  # noqa: BLE001
+        log.info("deezer cover search failed for %r / %r: %s", artist, title, exc)
+        return None
+    want = norm_title(title or "")
+    rows = [r for r in (payload.get("data") or []) if isinstance(r, dict)]
+    # prefer an exact title with the right artist, then a containment hit, then the first title hit
+    ranked = sorted(
+        rows,
+        key=lambda r: (
+            norm_title(str(r.get("title") or "")) == want,
+            _same_artist(str((r.get("artist") or {}).get("name") or ""), artist),
+            want in norm_title(str(r.get("title") or "")),
+        ),
+        reverse=True,
+    )
+    for row in ranked:
+        row_title = norm_title(str(row.get("title") or ""))
+        if want and want not in row_title and row_title not in want:
+            continue
+        cover = str(row.get("cover_big") or row.get("cover_xl") or row.get("cover_medium") or "")
+        if cover:
+            got = _cover_bytes_from(cover, COVER_FALLBACK_TIMEOUT)
+            if got:
+                return got
+    return None
+
+
+def _cover_itunes(artist: str, title: str) -> tuple[bytes, str] | None:
+    try:
+        term = urllib.parse.quote(f"{artist} {title}")
+        req = urllib.request.Request(
+            f"https://itunes.apple.com/search?term={term}&media=music&entity=album&limit=3",
+            headers={"User-Agent": DISCOVER_UA},
+        )
+        with urllib.request.urlopen(req, timeout=COVER_FALLBACK_TIMEOUT) as resp:
+            payload = json.loads(resp.read().decode() or "{}")
+    except Exception as exc:  # noqa: BLE001
+        log.info("itunes cover search failed for %r / %r: %s", artist, title, exc)
+        return None
+    for row in payload.get("results") or []:
+        if not isinstance(row, dict):
+            continue
+        art = str(row.get("artworkUrl100") or "")
+        if art:
+            got = _cover_bytes_from(art.replace("100x100", "500x500"), COVER_FALLBACK_TIMEOUT)
+            if got:
+                return got
+    return None
+
+
+def cover_art(rg_mbid: str, size: int = 250, artist: str = "", title: str = "",
+              refresh: bool = False) -> tuple[bytes, str]:
+    """Cover bytes + content type: CAA front-<size>, then Deezer, then iTunes, disk cached."""
+    size = 500 if int(size or 250) >= 500 else 250
+    rg_slug = re.sub(r"[^a-z0-9]", "", (rg_mbid or "").lower())[:32]
+    if not rg_slug:
+        # An rg-less lookup (artist + title: artless albums, DJ sets) used to share ONE cache file
+        # ("nombid"), so every album served whichever cover was fetched first (aria audit,
+        # 2026-12-21: two different pairs answered byte-identical 19,637-byte JPEGs). Key on the
+        # pair instead.
+        pair = "%s|%s" % ((artist or "").strip().lower(), (title or "").strip().lower())
+        rg_slug = ("p_" + hashlib.sha1(pair.encode("utf-8")).hexdigest()[:24]) if pair != "|" else "nombid"
+    rg_key = rg_slug
+    path = _COVER_DIR / f"{rg_key}-{size}"
+    meta = _COVER_DIR / f"{rg_key}-{size}.type"
+    if not refresh:
+        with _COVER_LOCK:
+            if path.exists():
+                data = path.read_bytes()
+                ctype = meta.read_text().strip() if meta.exists() else "image/jpeg"
+                if data:
+                    return data, ctype
+            miss = _COVER_DIR / f"{rg_key}-{size}.miss"
+            if miss.exists() and time.time() - miss.stat().st_mtime < COVER_MISS_TTL:
+                raise BridgeError(f"no cover art for {rg_mbid or title!r} (cached miss)")
+    found: tuple[bytes, str] | None = None
+    # Deezer first: a plain search answers in ~0.3 s and has art for nearly every release;
+    # coverartarchive 404s for many release groups and takes 4-11 s when it does answer.
+    if artist and title:
+        found = _cover_deezer(artist, title)
+    if found is None and _is_mbid((rg_mbid or "").lower()):
+        found = _cover_bytes_from(
+            f"https://coverartarchive.org/release-group/{rg_mbid}/front-{size}", COVER_TIMEOUT)
+    if found is None and artist and title:
+        found = _cover_itunes(artist, title)
+    if found is None:
+        # remember the miss so a tile with no art does not re-ask three services on every visit
+        try:
+            _COVER_DIR.mkdir(parents=True, exist_ok=True)
+            (_COVER_DIR / f"{rg_key}-{size}.miss").write_text(str(int(time.time())))
+        except OSError as exc:
+            log.warning("cover miss write failed: %s", exc)
+        raise BridgeError(f"no cover art for {rg_mbid or title!r}")
+    data, ctype = found
+    try:
+        _COVER_DIR.mkdir(parents=True, exist_ok=True)
+        with _COVER_LOCK:
+            path.write_bytes(data)
+            meta.write_text(ctype)
+    except OSError as exc:
+        log.warning("cover cache write failed: %s", exc)
+    return data, ctype
+
+
 def _deezer_artist_image(name: str) -> str | None:
     """Deezer is keyless and returns an artist picture; exact-name match preferred."""
     if not name:
@@ -2473,7 +2748,7 @@ def _deezer_artist_image(name: str) -> str | None:
     return url if isinstance(url, str) and url.startswith("http") else None
 
 
-# --- artist bio from the LOCAL Wikipedia (the Kiwix sidecar) + Wikidata sitelink -----------
+# --- artist bio from the LOCAL Wikipedia (local Kiwix) + Wikidata sitelink -----------
 KIWIX_URL = os.environ.get("KIWIX_URL", "").rstrip("/")
 KIWIX_ENABLED = os.environ.get("KIWIX_ENABLED", "1").strip().lower() not in ("0", "false", "no")
 KIWIX_TTL = float(os.environ.get("KIWIX_TTL", "86400"))
@@ -2998,7 +3273,7 @@ def _artist_payload(mbid: str, entry: dict | None, fresh: bool) -> dict:
 
 
 # --- musicdb integration (added 2026-12-19) -------------------------------------------------
-# Primary source for the Discover reads: the musicdb artist store (default :8691).
+# Primary source for the Discover reads: the musicdb artist store (:8691).
 # Any error, timeout or pending (cold-miss) answer falls through to the existing live
 # code path below, which stays untouched. Kill switch: MUSICDB_ENABLED=0 (or a dead
 # MUSICDB_URL) turns every route back into the old code.
@@ -3029,6 +3304,38 @@ def _musicdb_get(path: str):
     if not isinstance(payload, dict) or payload.get("pending"):
         return None
     return payload
+
+
+def _musicdb_get_soft(path: str):
+    """GET musicdb and KEEP a `pending` answer that still carries data (owner 2026-12-22).
+
+    `_musicdb_get` throws the whole payload away when `pending` is set. Two routes lost their
+    local answer that way: `/artist/search` (local hits + pending -> fell through to a
+    MusicBrainz search: 8 s -> pending -> `artists: []`) and a locally SEEDED artist row
+    (name/picture/Deezer albums + pending -> fell through to MusicBrainz). Callers decide
+    whether the payload is usable and pass `pending` on so the client keeps polling.
+    """
+    if not MUSICDB_ENABLED:
+        return None
+    try:
+        req = urllib.request.Request(MUSICDB_URL + path, headers=_musicdb_headers())
+        with urllib.request.urlopen(req, timeout=MUSICDB_TIMEOUT) as resp:
+            payload = json.loads(resp.read().decode() or "{}")
+    except Exception as exc:  # noqa: BLE001 - a dead or slow store must never break a route
+        log.debug("musicdb soft get %s failed: %s", path, exc)
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _musicdb_artist_usable(md: dict) -> bool:
+    """Does a (possibly pending) musicdb artist payload carry anything worth serving?
+
+    A local seed row has a name (and maybe a picture / Deezer rows); a pending shell with no
+    name is not an answer and must fall through to the legacy path.
+    """
+    artist = md.get("artist") if isinstance(md.get("artist"), dict) else {}
+    return bool(str(artist.get("name") or "").strip()) or bool(md.get("discography")) \
+        or bool(md.get("singles"))
 
 
 def _musicdb_post(path: str, body: dict) -> None:
@@ -3090,8 +3397,8 @@ def _musicdb_artist_info(mbid: str, refresh: bool = False):
         return None
     if refresh:
         _musicdb_enqueue("artist", mbid, 9)
-    md = _musicdb_get("/artist/" + urllib.parse.quote(mbid, safe=""))
-    if md is None:
+    md = _musicdb_get_soft("/artist/" + urllib.parse.quote(mbid, safe=""))
+    if not isinstance(md, dict) or (md.get("pending") and not _musicdb_artist_usable(md)):
         if not refresh:
             _musicdb_enqueue("artist", mbid, 9)
         return None
@@ -3141,8 +3448,8 @@ def _musicdb_artist_by_navidrome(nd_artist_id: str, refresh: bool = False):
         return None
     if refresh:
         _musicdb_post("/resolve", {"navidrome_id": nd_artist_id})
-    md = _musicdb_get("/artist/by-navidrome/" + urllib.parse.quote(nd_artist_id, safe=""))
-    if md is None:
+    md = _musicdb_get_soft("/artist/by-navidrome/" + urllib.parse.quote(nd_artist_id, safe=""))
+    if not isinstance(md, dict) or (md.get("pending") and not _musicdb_artist_usable(md)):
         if not refresh:
             _musicdb_enqueue("resolve", nd_artist_id, 9)
         return None
@@ -3304,11 +3611,16 @@ def _musicdb_artist_search(q: str, limit: int):
     if not MUSICDB_ENABLED:
         return None
     query = urllib.parse.urlencode({"q": q, "limit": "10"})
-    md = _musicdb_get("/artist/search?" + query)
-    if md is None:
-        _musicdb_enqueue("search", q, 8)
+    md = _musicdb_get_soft("/artist/search?" + query)
+    artists = (md or {}).get("artists") or []
+    if not artists:
+        if md is None:
+            _musicdb_enqueue("search", q, 8)
         return None
-    return {"query": q, "artists": (md.get("artists") or [])[:limit], "cached": True}
+    out = {"query": q, "artists": artists[:limit], "cached": True}
+    if (md or {}).get("pending"):
+        out["pending"] = True     # local hits now, the background fill keeps polling
+    return out
 
 
 def artist_info(mbid: str, refresh: bool = False) -> dict:
@@ -3337,6 +3649,18 @@ def artist_info(mbid: str, refresh: bool = False) -> dict:
             stale = _db_stale("artist", mbid, _db_label(mbid=mbid))
             if stale is not None:
                 return stale
+            # Never block on MusicBrainz here: a cold artist fetch measured 120 s+ while MB was
+            # slow. Kick the blocking path in the background, serve the cached card when there is
+            # one, and otherwise answer `pending` at once (the client polls until it lands).
+            _kick_async(("artist", mbid), artist_info, mbid, True)
+            cached_data = dict((entry or {}).get("data") or {}) if isinstance(entry, dict) else {}
+            if cached_data.get("discography") or cached_data.get("singles"):
+                return _artist_payload(mbid, entry if isinstance(entry, dict) else None, False)
+            return {"artist": {"mbid": mbid, "name": str(cached_data.get("name") or "")},
+                    "discography": [], "singles": [], "discographyError": False,
+                    "discographySource": "pending",
+                    "discographyCounts": {"album": 0, "single": 0, "ep": 0},
+                    "pending": True, "owned": False, "artistId": None}
         previous = entry if isinstance(entry, dict) else None
         try:
             new = _fetch_artist_info(mbid)
@@ -4004,8 +4328,9 @@ def _deezer_albums_for(cand_id: str) -> list[dict]:
 def _deezer_artist_identity(name: str, mbid: str | None) -> tuple[str | None, str]:
     """Pick the Deezer artist for a MusicBrainz artist: an MB url-relation is authoritative.
 
-    Without a link, exact-name candidates only (never the first fuzzy hit). A same-name tie
-    is not settled by taking the first; that mis-matches artists. Returns (id, matchedBy).
+    Without a link, exact-name candidates only (never the first fuzzy hit). A same-name
+    tie is NOT settled by taking the first — that is how the Dutch rap Ares got the Finnish
+    artist's top songs (measured 2026-12-19). Returns (id, matchedBy).
     """
     if mbid:
         try:
@@ -4316,7 +4641,7 @@ def similar_songs(nd_artist_id: str, limit: int = 20, refresh: bool = False) -> 
     if not nd_artist_id:
         raise BridgeError("missing 'artist' (Navidrome artist id)")
     limit = max(1, min(int(limit or 20), 40))
-    key = "v1:" + nd_artist_id
+    key = f"v1:{nd_artist_id}:{limit}"
     label = _db_label(artist_id=nd_artist_id, limit=limit)
     hit = _db_load("similar_songs", key)
     if hit is not None and isinstance(hit[0], dict) and isinstance(hit[0].get("items"), list):
@@ -4572,6 +4897,23 @@ def release_group_info(rg_mbid: str, refresh: bool = False) -> dict:
         _album_cache_load()
         entry = _ALBUM_CACHE.get(rg_mbid)
     fresh = isinstance(entry, dict) and not refresh and now - float(entry.get("at") or 0) < ALBUM_TTL
+    if not fresh and not refresh:
+        # Same rule as /artist: MusicBrainz is too slow to sit on the request path (a cold album
+        # fetch measured 13-79 s). Serve the cached tracks when there are any and refresh in the
+        # background; on a total miss answer `pending` right away and let the client poll.
+        _kick_async(("album", rg_mbid), release_group_info, rg_mbid, True)
+        cached_data = dict((entry or {}).get("data") or {}) if isinstance(entry, dict) else {}
+        if not cached_data.get("tracks"):
+            return {"album": {"mbid": rg_mbid, "title": str(cached_data.get("title") or ""),
+                              "year": str(cached_data.get("year") or ""),
+                              "artistName": str(cached_data.get("artistName") or ""),
+                              "artistMbid": str(cached_data.get("artistMbid") or ""),
+                              "tracks": [], "trackCount": 0, "type": "Album"},
+                    "artist": {"name": str(cached_data.get("artistName") or ""),
+                               "mbid": str(cached_data.get("artistMbid") or "")},
+                    "owned": False, "albumId": None, "partial": True, "pending": True,
+                    "cached": False, "generatedAt": 0}
+        fresh = True
     if not fresh:
         previous = entry if isinstance(entry, dict) else None
         entry = _fetch_release_group(rg_mbid)
@@ -4658,6 +5000,11 @@ def genre(tag: str, limit: int = 30, refresh: bool = False) -> dict:
         stale = _db_stale("genre", dbkey, label)
         if stale is not None:
             return stale
+    if not refresh:
+        # never wait on MusicBrainz on the request path: fill in the background, answer pending
+        _kick_async(("genre", tag.lower(), limit), genre, tag, limit, True)
+        return {"tag": tag, "source": "musicbrainz-tag", "count": 0, "artists": [],
+                "pending": True, "cached": False}
     escaped = tag.replace('"', " ")
     payload = _mb_get("artist", {"query": f'tag:"{escaped}"', "limit": str(limit)})
     try:
@@ -4744,7 +5091,7 @@ def track_search(q: str, limit: int = 20, force: bool = False) -> dict:
     return answer
 
 
-def artist_search(q: str, limit: int = 5) -> dict:
+def artist_search(q: str, limit: int = 5, refresh: bool = False) -> dict:
     """GET /search?q= — MusicBrainz artist search (name -> mbid candidates)."""
     q = (q or "").strip()
     if not q:
@@ -4760,6 +5107,10 @@ def artist_search(q: str, limit: int = 5) -> dict:
         hit = _SEARCH_CACHE.get(key)
     if hit and now - hit[0] < SEARCH_TTL:
         return {"query": q, "artists": hit[1][:limit], "cached": True}
+    if not refresh:
+        # MusicBrainz artist search takes ~8 s here: fill in the background, answer pending
+        _kick_async(("search", key, limit), artist_search, q, limit, True)
+        return {"query": q, "artists": [], "pending": True, "cached": False}
     escaped = q.replace('"', " ")
     want_case = q.strip()
     want = norm_title(q)
@@ -5154,7 +5505,7 @@ def _bf_fetch(url: str) -> str:
             detail = ""
         raise BridgeError(f"browserfetch HTTP {exc.code}: {detail or exc.reason}")
     except Exception as exc:  # noqa: BLE001
-        raise BridgeError(f"browserfetch unreachable ({BROWSERFETCH_URL}): {exc}")
+        raise BridgeError(f"browserfetch unreachable: {exc}")
     html = str(payload.get("html") or "")
     if not html:
         raise BridgeError(f"browserfetch: {payload.get('error') or 'empty page'}")
@@ -6120,15 +6471,21 @@ _MIXLANE_JUNK = re.compile(
 
 
 def _mixlane_remixes(title: str, artist: str, limit: int,
-                     aliases: set[str] | None = None) -> list[dict]:
-    """Third remix source: yt-dlp search through the host mixlane service.
+                     aliases: set[str] | None = None,
+                     source: str = "youtube") -> list[dict]:
+    """mixlane source (YouTube or SoundCloud): yt-dlp search on the host mixlane service.
 
     mixlane's /search only returns long-form videos (its 600 s floor), so this is a
     best-effort source for extended/one-hour/loop variants of the exact song; every hit
     is checked against the same strict title/artist rules as iTunes and Deezer.
+    source="soundcloud" runs ONE query and drops sub-minute rows: SoundCloud is where the
+    bootlegs and unofficial edits live, and its 30 s preview snippets are not tracks.
     """
+    soundcloud = source == "soundcloud"
     queries = []
-    if artist:
+    if soundcloud:
+        queries.append(f"{artist} {title} remix" if artist else f"{title} remix")
+    elif artist:
         queries.append(f"{artist} {title} remix")
         queries.append(f"{artist} - {title} extended mix")
     else:
@@ -6140,7 +6497,8 @@ def _mixlane_remixes(title: str, artist: str, limit: int,
         if len(out) >= limit:
             break
         try:
-            payload = _mixlane_call("/search", {"q": q, "limit": 25, "minSec": 30})
+            payload = _mixlane_call("/search", {"q": q, "limit": 25, "minSec": 30,
+                                               "source": source})
         except Exception as exc:  # noqa: BLE001 - a dead mixlane must not fail /remixes
             log.warning("mixlane remix search failed for %r: %s", q, exc)
             continue
@@ -6150,6 +6508,8 @@ def _mixlane_remixes(title: str, artist: str, limit: int,
             raw = str(it.get("title") or "").strip()
             if not raw or _MIXLANE_JUNK.search(raw):
                 continue
+            if soundcloud and int(it.get("durationSec") or 0) < 60:
+                continue                      # SoundCloud 30 s preview snippet, not a track
             # YouTube convention: "Artist - Song (Variant)" or just "Song (Variant)"
             if " - " in raw:
                 cand_artist, cand_title = raw.split(" - ", 1)
@@ -6172,10 +6532,202 @@ def _mixlane_remixes(title: str, artist: str, limit: int,
                         "album": "", "cover": str(it.get("thumbnail") or ""),
                         "preview": "", "durationMs": int(it.get("durationSec") or 0) * 1000,
                         "deezerId": "", "url": str(it.get("url") or ""),
-                        "source": "mixlane"})
+                        "source": "soundcloud" if soundcloud else "mixlane"})
             if len(out) >= limit:
                 return out
     return out
+
+
+# --- /remixes v3: SoundCloud (mixlane), Beatport (browserfetch), Discogs (token) -----------
+def _bp_remix_rows(html_text: str, title: str, artist: str, limit: int,
+                   aliases: set[str]) -> list[dict]:
+    """Beatport search rows out of the page's Next.js payload (tracks.data[]).
+
+    The search page ships the full track objects under
+    props.pageProps.dehydratedState.queries[].state.data.tracks.data: track_name, mix_name,
+    artists[].artist_name, length (ms), publish_date, release.release_name / release_image_uri.
+    Pure (html in, rows out), so it can be tested without the browserfetch lane.
+    """
+    m = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
+                  html_text or "", re.S)
+    if not m:
+        return []
+    try:
+        nd = json.loads(m.group(1))
+    except ValueError:
+        return []
+    if not isinstance(nd, dict):
+        return []                      # valid JSON that is not an object (audit F3)
+    props = nd.get("props")
+    queries = (((props if isinstance(props, dict) else {}).get("pageProps") or {})
+               .get("dehydratedState") or {}).get("queries") or []
+    if not isinstance(queries, list):
+        return []
+    tracks: list[dict] = []
+    for qq in queries:
+        if not isinstance(qq, dict):
+            continue
+        state = qq.get("state")
+        data = (state.get("data") if isinstance(state, dict) else {}) or {}
+        tr = data.get("tracks") if isinstance(data, dict) else None
+        if isinstance(tr, dict) and isinstance(tr.get("data"), list):
+            tracks.extend(t for t in tr["data"] if isinstance(t, dict))
+    base = norm_title(title)
+    plain_want = _remix_plain(title)
+    out: list[dict] = []
+    for t in tracks:
+        name = str(t.get("track_name") or "").strip()
+        mix = str(t.get("mix_name") or "").strip()
+        if not name:
+            continue
+        row_title = f"{name} ({mix})" if mix and mix.lower() not in name.lower() else name
+        plain_t = _remix_plain(row_title)
+        if plain_t == plain_want or not _REMIX_WORDS.search(row_title):
+            continue
+        if base not in plain_t and not (len(base) > 8 and base[: max(8, len(base) // 2)] in plain_t):
+            continue
+        credits = ", ".join(str(a.get("artist_name") or "").strip()
+                            for a in (t.get("artists") or []) if isinstance(a, dict))
+        credits = credits.strip(", ")
+        if artist and not _alias_accept(credits, aliases, row_title):
+            continue
+        rel = t.get("release") if isinstance(t.get("release"), dict) else {}
+        tid = str(t.get("track_id") or "")
+        slug = re.sub(r"[^a-z0-9]+", "-", f"{name}-{mix}".lower()).strip("-") or "x"
+        cover = str(rel.get("release_image_uri") or t.get("track_image_uri") or "")
+        cover = re.sub(r"/image_size/\d+x\d+/", "/image_size/500x500/", cover)
+        try:
+            duration_ms = int(float(t.get("length") or 0))
+        except (TypeError, ValueError):
+            duration_ms = 0
+        row = {"title": row_title, "artist": credits or artist,
+               "album": str(rel.get("release_name") or ""), "cover": cover,
+               "preview": "", "durationMs": duration_ms, "deezerId": "",
+               "url": f"https://www.beatport.com/track/{slug}/{tid}" if tid else "",
+               "source": "beatport"}
+        date = str(t.get("publish_date") or "")
+        if date[:4].isdigit():
+            row["year"] = date[:4]
+        out.append(row)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _beatport_remixes(title: str, artist: str, limit: int,
+                      aliases: set[str] | None = None) -> list[dict]:
+    """Beatport search through the host browserfetch lane (~16 s for one rendered page).
+
+    The query is the TITLE only: Beatport's search with "artist title" returns noise or
+    nothing (measured), so the artist check is _alias_accept on the row credits instead.
+    """
+    aliases = aliases or {norm_title(artist)}
+    target = "https://www.beatport.com/search?q=" + urllib.parse.quote(title)
+    return _bp_remix_rows(_bf_fetch(target), title, artist, limit, aliases)
+
+
+def _discogs_release_rows(rel: dict, title: str, artist: str, limit: int,
+                          aliases: set[str]) -> list[dict]:
+    """Variant tracks out of one Discogs release payload (tracklist)."""
+    if not isinstance(rel, dict):
+        return []
+    rel_artists = [re.sub(r"\s*\(\d+\)$", "", str(a.get("name") or "").strip())
+                   for a in (rel.get("artists") or []) if isinstance(a, dict)]
+    credits = ", ".join(a for a in rel_artists if a)
+    base = norm_title(title)
+    plain_want = _remix_plain(title)
+    cover = str(rel.get("thumb") or "")
+    for img in rel.get("images") or []:
+        if isinstance(img, dict) and img.get("uri"):
+            if img.get("type") == "primary" or not cover:
+                cover = str(img.get("uri"))
+            if img.get("type") == "primary":
+                break
+    rid = str(rel.get("id") or "")
+    out: list[dict] = []
+    for tr in rel.get("tracklist") or []:
+        if not isinstance(tr, dict) or tr.get("type_") != "track":
+            continue
+        tname = str(tr.get("title") or "").strip()
+        if not tname:
+            continue
+        plain_t = _remix_plain(tname)
+        if plain_t == plain_want or not _REMIX_WORDS.search(tname):
+            continue
+        if base not in plain_t and not (len(base) > 8 and base[: max(8, len(base) // 2)] in plain_t):
+            continue
+        t_credits = ", ".join(re.sub(r"\s*\(\d+\)$", "", str(a.get("name") or "").strip())
+                              for a in (tr.get("artists") or []) if isinstance(a, dict))
+        row_artist = (t_credits or credits or artist).strip(", ")
+        if artist and not _alias_accept(row_artist, aliases, tname):
+            continue
+        mm = re.match(r"^(\d+):(\d{1,2})$", str(tr.get("duration") or "").strip())
+        ms = (int(mm.group(1)) * 60 + int(mm.group(2))) * 1000 if mm else 0
+        out.append({"title": tname, "artist": row_artist,
+                    "album": str(rel.get("title") or ""), "cover": cover,
+                    "preview": "", "durationMs": ms, "deezerId": "",
+                    "url": f"https://www.discogs.com/release/{rid}" if rid else "",
+                    "source": "discogs"})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _discogs_remixes(title: str, artist: str, limit: int,
+                     aliases: set[str] | None = None) -> list[dict]:
+    """Discogs release search then up to three tracklists (needs DISCOGS_TOKEN or key+secret).
+
+    Discogs has no flat "remixes of X" list: /database/search answers RELEASES and the remix
+    names live in each release's tracklist, so the search narrows to releases whose title
+    carries the base title and discogs_get (throttled, ~1.1 s/call with the token) reads at
+    most three of them. Without a credential /database/search is 401, so return [].
+    """
+    if not (DISCOGS_TOKEN or (DISCOGS_KEY and DISCOGS_SECRET)):
+        return []
+    aliases = aliases or {norm_title(artist)}
+    q = urllib.parse.urlencode({"q": f"{artist} {title}".strip(), "type": "release",
+                                "per_page": "25"})
+    found = discogs_get(f"/database/search?{q}").get("results") or []
+    base = norm_title(title)
+    out: list[dict] = []
+    seen: set[str] = set()
+    checked = 0
+    for hit in found:
+        if checked >= 3 or len(out) >= limit:
+            break
+        if not isinstance(hit, dict) or not hit.get("id"):
+            continue
+        if base not in norm_title(str(hit.get("title") or "")):
+            continue
+        checked += 1
+        try:
+            rel = discogs_get(f"/releases/{hit['id']}")
+        except FETCH_ERRORS as exc:
+            log.warning("discogs release %s unreadable: %s", hit.get("id"), exc)
+            continue
+        for row in _discogs_release_rows(rel, title, artist, limit, aliases):
+            if len(out) >= limit:
+                break
+            dkey = f"{_remix_plain(row['title'])}|{norm_title(row['artist'])}"
+            if dkey in seen:
+                continue
+            seen.add(dkey)
+            out.append(row)
+    return out
+
+
+def _remix_dedupe_key(cand_title: str, cand_artist: str, aliases: set[str],
+                      requested: str) -> str:
+    """Dedupe key: separator/bracket-normalised title + alias-collapsed artist.
+
+    iTunes writes "X - Solar Stone Remix" where Beatport/Discogs write "X (Solar Stone Remix)";
+    both are the same variant, so " - " and the brackets fold to plain spaces in the KEY only
+    (audit F5, 2026-12-22). Ownership keeps the bracket-preserving _remix_plain.
+    """
+    title = re.sub(r"\s+-\s+", " ", _remix_plain(cand_title or ""))
+    title = re.sub(r"[()\[\]]+", " ", title)
+    title = re.sub(r"\s+", " ", title).strip()
+    return f"{title}|{_remix_artist_key(cand_artist or '', aliases, requested)}"
 
 
 def _owned_remix_plain(artist: str) -> set[str]:
@@ -6309,7 +6861,8 @@ def _enrich_remix_previews(items: list[dict]) -> None:
 
 
 def remixes(title: str, artist: str = "", limit: int = 25, force: bool = False) -> dict:
-    """Remix variants from four sources: iTunes, Deezer, MusicBrainz recordings, mixlane.
+    """Remix variants from seven sources: iTunes, Deezer, SoundCloud, MusicBrainz,
+    mixlane, Beatport (gap fill), Discogs (gap fill).
 
     Every row keeps `source`; the response carries a per-source count map. Ranking: owned
     first, then rows with a playable preview (iTunes/Deezer), then musicbrainz, then mixlane.
@@ -6323,7 +6876,11 @@ def remixes(title: str, artist: str = "", limit: int = 25, force: bool = False) 
     key = (title.lower(), artist.lower(), limit)
 
     md = _musicdb_remixes(title, artist, limit, force)
-    if md is not None:
+    # A forced answer (the app's reload button, `refresh=1`) skips the stored musicdb answer and
+    # runs the seven-source fan-out right now: the stored one can be an empty row that will only
+    # be refilled in the background, and "reload" has to mean "look again", not "hand back the
+    # same empty answer" (owner, 2026-12-22).
+    if md is not None and not force:
         items = [r for r in (md.get("items") or []) if isinstance(r, dict)]
         _remix_rows_ownership(items, artist)
         items.sort(key=lambda r: 0 if r.get("owned") else 1)
@@ -6335,7 +6892,7 @@ def remixes(title: str, artist: str = "", limit: int = 25, force: bool = False) 
         return md
     now = time.time()
     hit = _REMIX_CACHE.get(key)
-    dbkey = _db_limited_key(f"{norm_title(title)}|{norm_title(artist)}", limit)
+    dbkey = _db_limited_key("v3:" + f"{norm_title(title)}|{norm_title(artist)}", limit)
     label = _db_label(title=title, artist=artist, limit=limit)
     if hit and not force and now - hit[0] < _REMIX_TTL:
         _db_hit("remixes", dbkey)
@@ -6349,8 +6906,16 @@ def remixes(title: str, artist: str = "", limit: int = 25, force: bool = False) 
             _remix_rows_ownership([r for r in (stale.get("items") or []) if isinstance(r, dict)],
                                   artist)
             return stale
+        # remixes fan out to four sources (MusicBrainz is the slow one): fill in the background
+        _kick_async(("remixes", title.lower(), artist.lower(), limit),
+                    remixes, title, artist, limit, True)
+        return {"title": title, "artist": artist, "items": [], "count": 0,
+                "sources": {"musicbrainz": 0, "itunes": 0, "deezer": 0, "mixlane": 0,
+                            "soundcloud": 0, "beatport": 0, "discogs": 0},
+                "pending": True, "cached": False}
     aliases = _artist_aliases(artist)
-    sources = {"musicbrainz": 0, "itunes": 0, "deezer": 0, "mixlane": 0}
+    sources = {"musicbrainz": 0, "itunes": 0, "deezer": 0, "mixlane": 0,
+               "soundcloud": 0, "beatport": 0, "discogs": 0}
     buckets: dict[str, list[dict]] = {k: [] for k in sources}
 
     def _collect(name: str, fn) -> None:
@@ -6394,32 +6959,72 @@ def remixes(title: str, artist: str = "", limit: int = 25, force: bool = False) 
     _collect("musicbrainz", lambda: _mb_recording_remixes(title, artist, limit, aliases)
              if artist else [])
     _collect("mixlane", lambda: _mixlane_remixes(title, artist, limit, aliases))
+    _collect("soundcloud", lambda: _mixlane_remixes(title, artist, limit, aliases,
+                                                   source="soundcloud"))
+    # Gap fill only: a Beatport search is a ~16 s browserfetch render and Discogs
+    # costs up to 3 x 1.1 s throttled release reads. If the five quick sources
+    # already fill the requested list they cannot change what the owner sees;
+    # when they come up SHORT that is the "still many songs don't find the
+    # remixes" case (owner, 2026-12-19) and the slow two are worth their time.
+    # Every source runs on every fan-out (owner 2026-12-22: "I rather see all").
+    # Beatport is ~16 s on a first render (the browserfetch lane caches by URL) and
+    # Discogs ~1.1 s per call; both sit inside _collect, so a dead source is a zero
+    # in `sources`, never an error on the route.
+    _collect("beatport", lambda: _beatport_remixes(title, artist, limit, aliases))
+    _collect("discogs", lambda: _discogs_remixes(title, artist, limit, aliases))
 
-    priority = {"itunes": 0, "deezer": 0, "musicbrainz": 1, "mixlane": 2}
-    ranked: list[dict] = []
-    for name in ("itunes", "deezer", "musicbrainz", "mixlane"):
-        ranked.extend(row for row in buckets[name] if isinstance(row, dict))
+    priority = {"itunes": 0, "deezer": 0, "soundcloud": 1, "musicbrainz": 1,
+                "mixlane": 2, "beatport": 2, "discogs": 2}
+    order = ("itunes", "deezer", "soundcloud", "musicbrainz", "mixlane", "beatport",
+             "discogs")
+    per_source: dict[str, list[dict]] = {
+        name: [row for row in buckets[name] if isinstance(row, dict)] for name in order}
+    ranked: list[dict] = [row for name in order for row in per_source[name]]
     # Ownership for a REMIX compares the full recording name (norm_title strips the bracket) AND
     # carries the songId: an owned row without an id is only the dead "In library" badge.
     _remix_rows_ownership(ranked, artist)
     _enrich_remix_previews(ranked)
-    ranked.sort(key=lambda r: (0 if r.get("owned") else 1,
-                               0 if r.get("preview") else 1,
-                               priority.get(str(r.get("source") or ""), 3)))
+    for name in order:
+        per_source[name].sort(key=lambda r: (0 if r.get("owned") else 1,
+                                             0 if r.get("preview") else 1))
     seen: set[str] = set()
     out: list[dict] = []
-    for row in ranked:
+
+    def _take(row: dict) -> bool:
         if len(out) >= limit:
-            break
-        src = str(row.get("source") or "")
-        dkey = (f"{_remix_plain(row.get('title') or '')}|"
-                f"{_remix_artist_key(row.get('artist') or '', aliases, artist)}")
+            return False
+        dkey = _remix_dedupe_key(row.get("title") or "", row.get("artist") or "",
+                                 aliases, artist)
         if dkey in seen:
-            continue
+            return False
         seen.add(dkey)
         out.append(row)
+        src = str(row.get("source") or "")
         if src in sources:
             sources[src] += 1
+        return True
+
+    # 1) owned variants first, any source
+    for row in sorted(ranked, key=lambda r: (0 if r.get("preview") else 1,
+                                             priority.get(str(r.get("source") or ""), 3))):
+        if row.get("owned"):
+            _take(row)
+    # 2) one row per source per round: store previews no longer crowd SoundCloud / Beatport /
+    #    Discogs / mixlane out of the list, so a full answer still shows every source that has
+    #    rows (owner 2026-12-22: "I rather see all").
+    idx = {name: 0 for name in order}
+    while len(out) < limit:
+        progressed = False
+        for name in order:
+            rows = per_source[name]
+            while idx[name] < len(rows):
+                row = rows[idx[name]]
+                idx[name] += 1
+                if _take(row):
+                    progressed = True
+                    break
+        if not progressed:
+            break
     result = {"title": title, "artist": artist, "items": out, "count": len(out),
               "sources": sources, "cached": False}
     if out:
@@ -6487,6 +7092,7 @@ def _mixcloud_mixes(q: str, limit: int, force: bool = False) -> dict:
     return result
 
 
+
 def _mixlane_call(path: str, params: dict | None = None, method: str = "GET") -> dict:
     """One call into the host mixlane service (token lives here, never on the phone)."""
     url = f"{MIXLANE_URL}{path}"
@@ -6509,7 +7115,7 @@ def _mixlane_call(path: str, params: dict | None = None, method: str = "GET") ->
             pass
         raise BridgeError(f"mixlane {exc.code}: {body or exc.reason}")
     except Exception as exc:  # noqa: BLE001
-        raise BridgeError(f"mixes lane unreachable ({MIXLANE_URL}): {exc}")
+        raise BridgeError(f"mixes lane unreachable: {exc}")
     if not isinstance(payload, dict):
         raise BridgeError("mixes lane: unexpected response")
     return payload
@@ -6688,11 +7294,61 @@ SHOW_SPECS = [
      "pattern": r"(?i)vonyc(?:\s*sessions)?\s*(?:episode\s*|#\s*)?(\d{1,4})"},
     {"key": "fyh", "label": "Find Your Harmony", "query": "Find Your Harmony Andrew Rayel",
      "pattern": r"(?i)find\s*your\s*harmony\s*(?:episode\s*|#\s*)?(\d{1,4})"},
+    # no episode number on these (Yearmix is a year, Essential Mix a date): the pattern never
+    # matches, so the row's date comes from `latestDate` (newest upload) instead
+    {"key": "asot-yearmix", "label": "ASOT Yearmix", "query": "A State of Trance Yearmix",
+     "pattern": r"(?i)(?!)"},
+    {"key": "essential-mix", "label": "Essential Mix", "query": "BBC Essential Mix",
+     "pattern": r"(?i)(?!)"},
 ]
 
 # Shows the owner adds from the client (POST /follow), kept beside the state files. The label is
 # the search text; the episode pattern is derived from the label unless the client sends one.
 USER_SHOWS_PATH = os.path.join(STATE_DIR, "user_shows.json")
+# Built-in shows the owner switched off from the client (POST /follow {"remove": "<key|label>"}):
+# a list of keys/labels kept beside the user shows. show_specs_all() filters them out, so the
+# weekly-shows list (and its worker) stops asking for them; adding the label back unhides it.
+HIDDEN_SHOWS_PATH = os.path.join(STATE_DIR, "hidden_shows.json")
+
+
+def hidden_show_keys() -> list[str]:
+    try:
+        with open(HIDDEN_SHOWS_PATH, encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except Exception:  # noqa: BLE001 - missing or corrupt = nothing hidden
+        return []
+    return [str(x).strip() for x in (raw if isinstance(raw, list) else []) if str(x).strip()]
+
+
+def _save_hidden_shows(keys: list[str]) -> None:
+    seen: list[str] = []
+    for k in keys:
+        if k and k not in seen:
+            seen.append(k)
+    tmp = HIDDEN_SHOWS_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(seen, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, HIDDEN_SHOWS_PATH)
+
+
+def _builtin_for_show(value: str) -> dict | None:
+    """The SHOW_SPECS entry a key or label names, or None."""
+    v = (value or "").strip().lower()
+    if not v:
+        return None
+    for s in SHOW_SPECS:
+        if s["key"].lower() == v or s["label"].lower() == v:
+            return s
+    return None
+
+
+def hidden_show_labels() -> list[str]:
+    """The hidden built-in shows as labels (a key becomes its SHOW_SPECS label)."""
+    out: list[str] = []
+    for h in hidden_show_keys():
+        spec = _builtin_for_show(h)
+        out.append(spec["label"] if spec else h)
+    return out
 
 
 def default_show_pattern(label: str) -> str:
@@ -6732,37 +7388,64 @@ def user_show_specs() -> list[dict]:
 
 
 def show_specs_all() -> list[dict]:
-    return list(SHOW_SPECS) + user_show_specs()
+    hidden = {h.lower() for h in hidden_show_keys()}
+    out: list[dict] = []
+    seen: set[str] = set()
+    for s in list(SHOW_SPECS) + user_show_specs():
+        if s["key"].lower() in hidden or s["label"].lower() in hidden:
+            continue
+        lbl = s["label"].lower()
+        if lbl in seen:          # never list the same show twice (built-in + a stray user row)
+            continue
+        seen.add(lbl)
+        out.append(s)
+    return out
 
 
 def user_shows_payload() -> dict:
     return {"shows": [{"key": s["key"], "label": s["label"], "query": s["query"]}
-                      for s in user_show_specs()]}
+                      for s in user_show_specs()],
+            "hidden": hidden_show_keys()}
 
 
 def user_shows_update(body: dict) -> dict:
-    """POST /follow {"label": "..."[, "query", "pattern"]} adds; {"remove": "<label or key>"} removes."""
+    """POST /follow {"label": "..."[, "query", "pattern"]} adds; {"remove": "<label or key>"} removes.
+
+    A remove that names a BUILT-IN show (SHOW_SPECS) hides it (hidden_shows.json); following that
+    label again unhides it.
+    """
     files = []
     for s in user_show_specs():
         files.append({"key": s["key"], "label": s["label"], "query": s["query"],
                       "pattern": s.get("pattern") or ""})
+    hidden = hidden_show_keys()
     label = str((body or {}).get("label") or "").strip()
     remove = str((body or {}).get("remove") or "").strip()
     if remove:
         files = [s for s in files if s["label"].lower() != remove.lower() and s["key"] != remove]
-    if label and not any(s["label"].lower() == label.lower() for s in files):
-        files.append({"key": _user_show_key(label), "label": label,
-                      "query": str(body.get("query") or "").strip() or label,
-                      "pattern": str(body.get("pattern") or "").strip()})
+        builtin = _builtin_for_show(remove)
+        if builtin and builtin["key"] not in hidden:
+            hidden.append(builtin["key"])
+    if label:
+        builtin = _builtin_for_show(label)
+        if builtin:
+            # following a built-in show back: unhide it only, no second copy in the user list
+            drop = {label.lower(), builtin["key"].lower(), builtin["label"].lower()}
+            hidden = [h for h in hidden if h.lower() not in drop]
+        elif not any(s["label"].lower() == label.lower() for s in files):
+            files.append({"key": _user_show_key(label), "label": label,
+                          "query": str(body.get("query") or "").strip() or label,
+                          "pattern": str(body.get("pattern") or "").strip()})
     try:
         tmp = USER_SHOWS_PATH + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(files, fh, ensure_ascii=False, indent=1)
         os.replace(tmp, USER_SHOWS_PATH)
+        _save_hidden_shows(hidden)
     except Exception as exc:  # noqa: BLE001
         log.warning("follow list write failed: %s", exc)
         return {"error": "could not save the follow list", "shows": files}
-    return {"ok": True, "shows": files}
+    return {"ok": True, "shows": files, "hidden": hidden}
 
 
 def _episode_of(spec: dict, text: str) -> int | None:
@@ -6787,7 +7470,7 @@ def show_follow(force: bool = False) -> dict:
     DJ sets' names. DB-cached 6 h; a cold call answers `pending: true` and the worker fills it.
     """
     specs = show_specs_all()
-    dbkey = "v1-" + hashlib.sha1(json.dumps([s["label"] for s in specs]).encode()).hexdigest()[:8]
+    dbkey = "v2-" + hashlib.sha1(json.dumps([s["label"] for s in specs]).encode()).hexdigest()[:8]
     label = _db_label()
     hit = _db_load("shows", dbkey)
     have = hit is not None and isinstance(hit[0], dict) and isinstance(hit[0].get("items"), list)
@@ -6812,12 +7495,16 @@ def show_follow(force: bool = False) -> dict:
     items = []
     for spec in specs:
         latest = None
+        by_date = None
         try:
             res = mixes(spec["query"], limit=12, source="youtube")
         except Exception as exc:  # noqa: BLE001 - one dead show must not kill the list
             log.warning("shows: mixlane search for %r failed: %s", spec["label"], exc)
             res = {}
         for it in res.get("items") or []:
+            when = str(it.get("uploadDate") or "")
+            if when and (by_date is None or when > str(by_date.get("uploadDate") or "")):
+                by_date = it
             ep = _episode_of(spec, str(it.get("title") or ""))
             if ep is None:
                 continue
@@ -6843,6 +7530,8 @@ def show_follow(force: bool = False) -> dict:
             "query": spec["query"],
             "user": bool(spec.get("user")),
             "latest": latest,
+            "latestDate": (latest or {}).get("uploadDate") or (by_date or {}).get("uploadDate"),
+            "latestTitle": (latest or {}).get("title") or (by_date or {}).get("title"),
             "ownedMax": owned,
             "behind": (latest["episode"] - owned) if latest and owned else None,
         })
@@ -6917,18 +7606,21 @@ def adjacent_artists(force: bool = False) -> dict:
     return out
 
 
-TRACKLIST_TTL = float(os.environ.get("TRACKLIST_TTL", str(7 * 86400)))
+TRACKLIST_TTL = float(os.environ.get("TRACKLIST_TTL", str(180 * 86400)))
+# a miss (no tracklist found) is retried after 3 days, not kept for the full 180
+TRACKLIST_NEG_TTL = float(os.environ.get("TRACKLIST_NEG_TTL", str(3 * 86400)))
 # 1001Tracklists tracklists: the page is behind a Cloudflare Turnstile forwarder interstitial that
 # plain curl, headless Chrome and the Android-UA browserfetch path all bounce off. Two ways in:
 #  1. phonefetch (a real Android Chrome over adb/CDP, PHONEFETCH_TOKEN) - free, and
 #     the HTML is parsed here (`_tl1001_lines_from_html`). Preferred when the token is set.
-# The tracklist URL is resolved through the search helper; the page is fetched through the
-# phonefetch fetcher (a real Android Chrome over adb/CDP, PHONEFETCH_TOKEN) and parsed here. No
-# token -> feature off.
+#  2. OpenAny gateway (paid, 1 API.SH credit per tracklist, OPENANY_API_KEY) - the fallback.
+# The tracklist URL is resolved through SearXNG either way. Neither configured -> feature off.
+OPENANY_API_KEY = os.environ.get("OPENANY_API_KEY", "").strip()
+OPENANY_BASE = os.environ.get("OPENANY_BASE", "https://api.openany.si/v1/agent-apis/apish").rstrip("/")
 PHONEFETCH_URL = os.environ.get("PHONEFETCH_URL", "").rstrip("/")
 PHONEFETCH_TOKEN = os.environ.get("PHONEFETCH_TOKEN", "").strip()
 SEARXNG_URL = os.environ.get("SEARXNG_URL", "").rstrip("/")
-TL1001_TTL = float(os.environ.get("TL1001_TTL", str(30 * 86400)))
+TL1001_TTL = float(os.environ.get("TL1001_TTL", str(180 * 86400)))
 TL1001_NEG_TTL = float(os.environ.get("TL1001_NEG_TTL", str(7 * 86400)))
 _TL1001_STOP = frozenset(
     "the of a an at live and with feat featuring van de den der in on for by to vs from pres".split())
@@ -7036,6 +7728,16 @@ def _tl1001_find_url(artist: str, title: str) -> str | None:
     return best if best_score >= 0.5 else None
 
 
+def _openany_tracklist(url: str) -> dict:
+    """One 1001Tracklists tracklist from the OpenAny gateway (Bearer key). 1 API.SH credit."""
+    api = OPENANY_BASE + "/1001tracklists/v1/tracklist?" + urllib.parse.urlencode(
+        {"url": url, "raw": "0"})
+    req = urllib.request.Request(api, headers={
+        "Authorization": "Bearer " + OPENANY_API_KEY, "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        return json.loads(resp.read().decode("utf-8", "replace"))
+
+
 def _phonefetch_html(url: str, timeout: int = 180) -> str:
     """Fetch a Cloudflare-walled page through the phonefetch service (real Android Chrome)."""
     q = urllib.parse.urlencode({"url": url})
@@ -7047,7 +7749,7 @@ def _phonefetch_html(url: str, timeout: int = 180) -> str:
     except urllib.error.HTTPError as exc:
         raise BridgeError(f"phonefetch HTTP {exc.code}") from exc
     except Exception as exc:  # noqa: BLE001
-        raise BridgeError(f"phonefetch unreachable ({PHONEFETCH_URL}): {exc}") from exc
+        raise BridgeError(f"phonefetch unreachable: {exc}") from exc
     if not isinstance(payload, dict) or not payload.get("ok"):
         raise BridgeError("phonefetch: " + str((payload or {}).get("error") or "empty page"))
     return str(payload.get("html") or "")
@@ -7093,7 +7795,7 @@ def _tl1001_lines_from_html(html_text: str, limit: int = 120) -> list[dict]:
 
 
 def _tl1001_lines(payload: dict, limit: int = 120) -> list[dict]:
-    """A parsed tracklist JSON -> the panel's line shape (n, time, artist, title, label, durationSec)."""
+    """OpenAny tracklist JSON -> the panel's line shape (n, time, artist, title, label, durationSec)."""
     lines: list[dict] = []
     for t in (payload.get("tracks") or []):
         if not isinstance(t, dict):
@@ -7124,12 +7826,12 @@ def _tl1001_lines(payload: dict, limit: int = 120) -> list[dict]:
 
 
 def tracklist_1001(artist: str, title: str, duration_sec: int = 0) -> dict | None:
-    """1001Tracklists tracklist for a set: search finds the URL, the phonefetch fetcher loads it.
+    """1001Tracklists tracklist for a set: SearXNG finds the URL, OpenAny fetches it.
 
-    Cached 30 days per (artist, title); a miss is cached 7 days.
-    Returns None on no fetcher / no URL / no rows. Never raises.
+    Cached 30 days per (artist, title); a miss is cached 7 days so it is never paid for twice.
+    Returns None on no key / no URL / no rows / a clearly different length. Never raises.
     """
-    if not PHONEFETCH_TOKEN:
+    if not (OPENANY_API_KEY or PHONEFETCH_TOKEN):
         return None
     artist, title = (artist or "").strip(), (title or "").strip()
     if not title:
@@ -7161,12 +7863,28 @@ def tracklist_1001(artist: str, title: str, duration_sec: int = 0) -> dict | Non
         except Exception as exc:  # noqa: BLE001
             log.warning("tracklist_1001: phonefetch %s failed: %s", url, exc)
     if not lines:
-        return None
-    out = {"lines": lines, "url": url if lines else None, "title": "", "tracklistId": ""}
+        if not OPENANY_API_KEY:
+            return None
+        try:
+            data = _openany_tracklist(url)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("tracklist_1001: fetch %s failed: %s", url, exc)
+            return None
+        if not isinstance(data, dict):
+            return None
+        lines = _tl1001_lines(data)
+    dur = int(data.get("duration_seconds") or 0)
+    if lines and duration_sec and dur and abs(dur - duration_sec) > max(0.25 * duration_sec, 240):
+        log.info("tracklist_1001: duration %ss vs %ss — not our set, skipped (%s)",
+                 dur, duration_sec, url)
+        lines = []
+    out = {"lines": lines, "url": (data.get("url") or url) if lines else None,
+           "title": str(data.get("title") or ""), "tracklistId": str(data.get("id") or "")}
     _db_store("tracklist1001", key, _db_label(artist=artist, title=title), out)
     if not lines:
         return None
-    log.info("tracklist_1001: %r -> %s (%d lines)", title[:60], out["tracklistId"], len(lines))
+    log.info("tracklist_1001: %r -> %s (%d lines, %s credits)",
+             title[:60], out["tracklistId"], len(lines), data.get("credits_used"))
     return {"source": "1001tracklists", "lines": lines, "url": out["url"], "title": out["title"]}
 
 
@@ -7255,7 +7973,7 @@ def tracklist(album_id: str = "", video_id: str = "", title: str = "", artist: s
     """GET /tracklist?albumId=<id> | ?videoId=<yt id>[&title=&artist=&durationSec=] — what is in the mix.
 
     Order: the library's own tracks (multi-track album, free) -> 1001Tracklists through the
-    phonefetch fetcher (search finds the tracklist URL; 30-day cache, 7-day negative cache) -> the
+    OpenAny gateway (SearXNG finds the tracklist URL; 30-day cache, 7-day negative cache) -> the
     video's description. DB-cached 7 days per target.
     """
     album_id = (album_id or "").strip()
@@ -7272,7 +7990,8 @@ def tracklist(album_id: str = "", video_id: str = "", title: str = "", artist: s
     label = _db_label(album_id=album_id, videoId=video_id)
     hit = _db_load("tracklist", key)
     if hit is not None and isinstance(hit[0], dict) and not refresh:
-        if time.time() - float(hit[1]) < TRACKLIST_TTL:
+        ttl = TRACKLIST_TTL if (hit[0].get("lines") or []) else TRACKLIST_NEG_TTL
+        if time.time() - float(hit[1]) < ttl:
             out = dict(hit[0])
             # ownership/songId are live, not from the 7-day cached answer: a line fetched an
             # hour ago must offer the golden play, not "Fetch" again or a dead badge
@@ -7475,7 +8194,7 @@ def all_dj_sets(limit: int = 200, force: bool = False) -> dict:
 def recent_additions(limit: int = 12, refresh: bool = False) -> dict:
     """GET /recent — what came into the library lately: newest albums and their tracks."""
     limit = max(1, min(int(limit or 12), 40))
-    key = f"v1:{limit}"
+    key = f"v2:{limit}"   # v2: rows carry `cover` (2026-12-21, blank grid fix)
     label = _db_label(limit=limit)
     hit = _db_load("recent", key)
     if hit is not None and isinstance(hit[0], dict) and not refresh:
@@ -7484,16 +8203,25 @@ def recent_additions(limit: int = 12, refresh: bool = False) -> dict:
             out["cached"] = True
             return out
     body = subsonic("getAlbumList2", type="newest", size=limit)
-    rows = ((body.get("albumList2") or {}).get("album")) or []
+    rows = ((body.get("albumList2") or {}).get("album") or [])
     albums: list[dict] = []
+    cover_by_album: dict[str, str] = {}
     for alb in rows:
         if not isinstance(alb, dict) or not alb.get("id"):
             continue
+        album_id = str(alb.get("id"))
+        # Navidrome's `coverArt` when the album has art; otherwise the album id itself, which
+        # getCoverArt also answers (the client's cover id for a row: owner hit blank covers in the
+        # Downloads -> Albums grid because /recent carried no art field at all, 2026-12-21)
+        cover = str(alb.get("coverArt") or ("al-" + album_id))
+        cover_by_album[album_id] = cover
         albums.append({
-            "albumId": str(alb.get("id")),
+            "albumId": album_id,
             "title": str(alb.get("name") or ""),
             "artist": str(alb.get("artist") or ""),
             "artistId": str(alb.get("artistId") or ""),
+            "cover": cover,
+            "coverArt": cover,
             "songCount": int(alb.get("songCount") or 0),
             "duration": int(alb.get("duration") or 0),
             "year": alb.get("year"),
@@ -7516,6 +8244,7 @@ def recent_additions(limit: int = 12, refresh: bool = False) -> dict:
                 "artist": str(song.get("artist") or alb["artist"]),
                 "album": str(song.get("album") or alb["title"]),
                 "albumId": alb["albumId"],
+                "cover": cover_by_album.get(alb["albumId"], ""),
                 "durationMs": int(song.get("duration") or 0) * 1000,
                 "owned": True,
             })
@@ -7791,14 +8520,29 @@ def _podcast_feed_items(feed: dict, force: bool = False) -> list[dict]:
     return items
 
 
+def _query_words(q: str) -> list[str]:
+    """Query tokens (accent-folded, lower case) worth matching: 2+ chars."""
+    return [w for w in norm_title(q or "").split() if len(w) > 1]
+
+
+def _title_hits(title: str, words: list[str]) -> int:
+    """How many query words appear in the TITLE as whole words (accents folded).
+
+    The channel/show name is deliberately not searched: iTunes matches shows by name, so a show
+    called 'Fuera de Tiesto' used to pull every one of its episodes in for the query 'tiesto'."""
+    t = norm_title(title or "")
+    if not t or not words:
+        return 0
+    return sum(1 for w in words if re.search(r"(?:^|\s)" + re.escape(w) + r"(?:\s|$)", t))
+
+
 def _podcast_mixes(q: str, limit: int = 12, force: bool = False) -> dict:
     """Podcast RSS engine: every configured feed, items ranked by query-token hits then recency."""
-    words = [w for w in re.split(r"\W+", (q or "").lower()) if len(w) > 1]
+    words = _query_words(q)
     scored: list[tuple] = []
     for feed in mix_feeds():
         for it in _podcast_feed_items(feed, force=force):
-            hay = (str(it.get("title") or "") + " " + str(it.get("channel") or "")).lower()
-            hits = sum(1 for w in words if w in hay)
+            hits = _title_hits(str(it.get("title") or ""), words)
             if words and hits == 0:
                 continue
             scored.append((hits, str(it.get("uploadDate") or ""), it))
@@ -7878,13 +8622,12 @@ def _itunes_mixes(q: str, limit: int = 12, force: bool = False) -> dict:
     podcast engine uses. Rows carry source 'itunes' for provenance; the id stays pod:<hash>, so a
     mixed-bag merge dedupes them against the podcast engine's own rows."""
     shows = _itunes_search(q, 8)
-    words = [w for w in re.split(r"\W+", (q or "").lower()) if len(w) > 1]
+    words = _query_words(q)
     scored: list[tuple] = []
     for idx, show in enumerate(shows[:6]):
         feed = {"id": show["id"], "label": show["label"], "url": show["url"]}
         for it in _podcast_feed_items(feed, force=force):
-            hay = (str(it.get("title") or "") + " " + str(it.get("channel") or "")).lower()
-            hits = sum(1 for w in words if w in hay)
+            hits = _title_hits(str(it.get("title") or ""), words)
             if words and hits == 0:
                 continue
             row = dict(it)
@@ -8276,7 +9019,7 @@ def _mixes_raw_single(q: str, limit: int, src: str, force: bool = False) -> dict
         with urllib.request.urlopen(req, timeout=75) as resp:
             payload = json.loads(resp.read().decode() or "{}")
     except Exception as exc:  # noqa: BLE001
-        raise BridgeError(f"mixes lane unreachable ({MIXLANE_URL}): {exc}")
+        raise BridgeError(f"mixes lane unreachable: {exc}")
     if not isinstance(payload, dict):
         raise BridgeError("mixes lane: unexpected response")
     payload.setdefault("query", q)
@@ -8293,13 +9036,35 @@ def mixes(q: str, limit: int = 12, source: str = "youtube", force: bool = False,
     return _mix_owned_overlay(_mixes_raw(q, limit, source, force, sources, per_source))
 
 
+PREVIEW_CACHE_TTL = float(os.environ.get("PREVIEW_CACHE_TTL", "600"))
+PREVIEW_CACHE_MAX = 512
+_PREVIEW_URL_LOCK = threading.Lock()
+_PREVIEW_URL_CACHE: dict[str, tuple[float, dict]] = {}
+
+
 def fresh_preview(deezer_id: str) -> dict:
-    """GET /preview?deezerId= — mint a fresh signed Deezer 30 s preview URL (they expire ~15 min)."""
+    """GET /preview?deezerId= — a 30 s Deezer preview URL (Deezer signs them valid ~15 min).
+
+    The answer per Deezer id is held PREVIEW_CACHE_TTL (10 min): long enough that replaying or
+    preloading the same row does not hit Deezer again, short enough that the URL is still alive
+    when it is served. A fresh id is one Deezer call, exactly as before.
+    """
     deezer_id = (deezer_id or "").strip()
     if not deezer_id.isdigit():
         raise BridgeError(f"{deezer_id!r} is not a Deezer track id")
+    now = time.time()
+    with _PREVIEW_URL_LOCK:
+        hit = _PREVIEW_URL_CACHE.get(deezer_id)
+        if hit is not None and now - hit[0] < PREVIEW_CACHE_TTL:
+            return dict(hit[1])
     det = _deezer_get(f"/track/{deezer_id}")
-    return {"deezerId": deezer_id, "preview": str(det.get("preview") or "")}
+    out = {"deezerId": deezer_id, "preview": str(det.get("preview") or "")}
+    with _PREVIEW_URL_LOCK:
+        if len(_PREVIEW_URL_CACHE) >= PREVIEW_CACHE_MAX:
+            for key in sorted(_PREVIEW_URL_CACHE, key=lambda k: _PREVIEW_URL_CACHE[k][0])[:128]:
+                _PREVIEW_URL_CACHE.pop(key, None)
+        _PREVIEW_URL_CACHE[deezer_id] = (now, dict(out))
+    return out
 
 
 def _queue_album_ids() -> set[int]:
@@ -8485,7 +9250,7 @@ def sync_loop() -> None:
 
 
 # --- TRACKLANE ROUTE (single songs, additive 2026-12-18) ------------------------------
-# The ss lane lives on its own service (tracklane, default :8688). These few lines
+# The Soulseek lane lives on its own service (tracklane :8688). These few lines
 # forward POST /track and GET /track/<job> to it so the Feishin fork and the Navidrome
 # panel can request one song with the same base URL they already use for albums.
 # Env: TRACKLANE_URL (e.g. http://tracklane:8688), TRACKLANE_TOKEN (tracklane's
@@ -8534,6 +9299,21 @@ def _landed_song_id(artist: str, title: str) -> str:
     return ""
 
 
+
+
+def _invalidate_artist_track_cache() -> None:
+    """Drop the cached per-artist owned-track maps (10 min TTL) after a single lands.
+
+    `/top-songs`, `/artist`, `/remixes` and the chart rows read ownership from
+    `_LIBTRACK_CACHE` / `_LIBRAW` / `_LIBRAW_IDS`. Without this the row kept answering
+    `owned: false` after the download button had finished, so the UI fell back to the
+    download button and only a second POST (tracklane `already`) restored the golden play.
+    """
+    with _LIBTRACK_LOCK:
+        _LIBTRACK_CACHE.clear()
+        _LIBRAW.clear()
+        _LIBRAW_IDS.clear()
+
 def _stamp_landed_song_id(payload: object) -> object:
     """Add `songId` to a finished track job (tracklane reports the file path, not a Navidrome id)."""
     if not isinstance(payload, dict) or payload.get("status") != "done":
@@ -8543,6 +9323,8 @@ def _stamp_landed_song_id(payload: object) -> object:
     sid = _landed_song_id(str(payload.get("artist") or ""), str(payload.get("title") or ""))
     if sid:
         payload["songId"] = sid
+        # the file is in Navidrome now: the cached owned-track maps are stale for this artist
+        _invalidate_artist_track_cache()
     return payload
 
 
@@ -8563,7 +9345,8 @@ def tracklane_call(method: str, path: str, body: object = None, timeout: float =
             payload = {"error": f"tracklane HTTP {exc.code}: {raw[:200].decode('utf-8', 'replace')}"}
         return exc.code, payload
     except Exception as exc:  # noqa: BLE001
-        return 502, {"error": f"tracklane unreachable: {type(exc).__name__}: {exc}"}
+        log.warning("tracklane call failed: %s: %s", type(exc).__name__, exc)
+        return 502, {"error": "tracklane unreachable"}
 
 
 # --- discovery engine proxy (musicdb v3, 2026-12-19) --------------------------------------
@@ -8732,21 +9515,46 @@ class Handler(BaseHTTPRequestHandler):
     # Without this an idle keep-alive connection pins a thread forever.
     timeout = 30
 
-    def _send(self, body: bytes, content_type: str, status: int = 200) -> None:
+    def _send(self, body: bytes, content_type: str, status: int = 200,
+              cache_control: str | None = None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        # The panel runs on Navidrome's origin and calls this service on another
-        # port, so every answer it reads is a cross-origin one.
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-NDLB-Token")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        if cache_control:
+            self.send_header("Cache-Control", cache_control)
+        # The panel runs on Navidrome's origin and calls this service on another port, so
+        # THAT origin may read the answer.  Any other origin gets no allow-origin header: a
+        # wildcard here let any page the user visited read the open GETs of the library.
+        origin = (self.headers.get("Origin") or "").strip().rstrip("/")
+        if origin and origin in ALLOWED_ORIGINS:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-NDLB-Token")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
 
     def _respond(self, payload: object, status: int = 200) -> None:
         self._send(json.dumps(payload, indent=2).encode(), "application/json", status)
+
+    def _cover(self, query: dict) -> None:
+        """GET /cover?rg=<release-group mbid>&size=250&artist=&title=[&refresh=1] — cached image."""
+        rg_mbid = (query.get("rg") or query.get("mbid") or [""])[0].strip().lower()
+        try:
+            size = int((query.get("size") or ["250"])[0])
+        except ValueError:
+            size = 250
+        artist = (query.get("artist") or [""])[0].strip()
+        title = (query.get("title") or [""])[0].strip()
+        refresh = (query.get("refresh") or [""])[0].lower() in ("1", "true", "yes")
+        try:
+            body, ctype = cover_art(rg_mbid, size, artist, title, refresh)
+        except Exception as exc:  # noqa: BLE001 - a missing cover is a plain 404
+            log.info("cover not available for %s / %s: %s", rg_mbid, title, exc)
+            self._send(b"", "image/jpeg", 404)
+            return
+        self._send(body, ctype, 200, cache_control="public, max-age=2592000")
 
     def _missing(self, query: dict) -> None:
         artist_id = (query.get("id") or [""])[0]
@@ -8757,7 +9565,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._respond(missing_albums(artist_id, refresh=refresh))
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _importable(self, query: dict) -> None:
         """Whether Lidarr's metadata server carries this artist, or this album.
@@ -8795,18 +9603,68 @@ class Handler(BaseHTTPRequestHandler):
             # Not knowing is not the same as "no". This answer greys a row out,
             # and a lookup that could not run must never grey out a record the
             # user could in fact have asked for — so it says yes, and says why.
+            log.warning("importable lookup failed: %s: %s", type(exc).__name__, exc)
             self._respond({"importable": True, "unknown": True,
-                           "error": f"{type(exc).__name__}: {exc}"})
+                           "error": "lookup failed"})
             return
         self._respond({"importable": match is not None,
                        "artist": (match or {}).get("artistName")})
 
-    def _request(self) -> None:
+    MAX_BODY_BYTES = 64 * 1024
+
+    def _fail_upstream(self, what: str, exc: BaseException) -> None:
+        """Answer a 502 with a fixed line; the detail stays in the server log."""
+        log.warning("%s failed: %s: %s", what, type(exc).__name__, exc)
+        self._respond({"error": what}, 502)
+
+    def _bridge_error(self, exc: BaseException, status: int = 502) -> None:
+        """A BridgeError that reached a client. A 4xx is the caller's mistake and keeps its
+        message; a 5xx means an upstream or a lookup failed and gets a fixed line."""
+        if status < 500:
+            self._bridge_error(exc, status)
+        else:
+            self._fail_upstream("upstream lookup failed", exc)
+
+    def _json_body(self, not_object: str = "expected a JSON object") -> dict | None:
+        """Read and parse a JSON object body. Answers 415/400/413 and returns None on failure.
+
+        Bounds first: a negative Content-Length makes rfile.read run to EOF and pin the
+        thread, and an unbounded read lets one client hold the whole bridge's memory.  The
+        Content-Type check is what stops a "simple" cross-origin form POST, which a browser
+        sends with no preflight at all.
+        """
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            self.close_connection = True
+            self._respond({"error": "Content-Type must be application/json"}, 415)
+            return None
         try:
             length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            self.close_connection = True
+            self._respond({"error": "bad Content-Length"}, 400)
+            return None
+        if length < 0:
+            self.close_connection = True
+            self._respond({"error": "bad Content-Length"}, 400)
+            return None
+        if length > self.MAX_BODY_BYTES:
+            self.close_connection = True
+            self._respond({"error": "body too large"}, 413)
+            return None
+        try:
             body = json.loads(self.rfile.read(length) or b"{}")
         except ValueError:
             self._respond({"error": "body is not JSON"}, 400)
+            return None
+        if not isinstance(body, dict):
+            self._respond({"error": not_object}, 400)
+            return None
+        return body
+
+    def _request(self) -> None:
+        body = self._json_body()
+        if body is None:
             return
         # Only the shape of the request is judged here, and nothing that talks
         # to Lidarr. This clause catches ValueError, which FETCH_ERRORS also
@@ -8847,7 +9705,7 @@ class Handler(BaseHTTPRequestHandler):
                     album_id = import_artist_for(mbid)
             self._respond(request_album(album_id))
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001 - see below
             # Narrowing the clause above moved KeyError and friends out of it,
             # which is right — they were answering 400 and blaming the browser
@@ -8856,15 +9714,12 @@ class Handler(BaseHTTPRequestHandler):
             # reply, which reaches the panel as a bare network error. Anything
             # unforeseen still gets to say something.
             log.exception("unexpected failure serving /request")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _request_discography(self) -> None:
         """POST /request-discography {"id": "<Navidrome artist id>"} — grab everything missing."""
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(length) or b"{}")
-        except ValueError:
-            self._respond({"error": "body is not JSON"}, 400)
+        body = self._json_body()
+        if body is None:
             return
         if not isinstance(body, dict):
             self._respond({"error": "expected a JSON object with id (Navidrome artist id)"}, 400)
@@ -8876,10 +9731,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._respond(request_discography(artist_id))
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001 - answer instead of dropping the connection
             log.exception("unexpected failure serving /request-discography")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _discover(self, query: dict) -> None:
         """GET /discover?artist=<nd id>[&mode=][&nonce=][&refresh=1] — musicdb-first, LB fallback."""
@@ -8906,10 +9761,10 @@ class Handler(BaseHTTPRequestHandler):
                     return
             self._respond(out)
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001 - answer instead of dropping the connection
             log.exception("unexpected failure serving /discover")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _similar(self, query: dict) -> None:
         """GET /similar?mbid=&limit=&mode=&nonce= — musicdb discovery + live ownership."""
@@ -8931,10 +9786,10 @@ class Handler(BaseHTTPRequestHandler):
             md["cached"] = True
             self._respond(md)
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /similar")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _similar_albums(self, query: dict) -> None:
         """GET /similar-albums?rg=&limit=&mode=&nonce= — pending answers 200, never a live MB scan."""
@@ -8974,10 +9829,10 @@ class Handler(BaseHTTPRequestHandler):
                     out["items"].append(row)
             self._respond(out)
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /similar-albums")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _genre_hub(self, query: dict) -> None:
         """GET /genre-hub?tag=&limit= — proxy musicdb + fill hot.movers from /movers buckets."""
@@ -9005,18 +9860,15 @@ class Handler(BaseHTTPRequestHandler):
             md["cached"] = True
             self._respond(md)
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /genre-hub")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _mix_feeds(self) -> None:
         """POST /mix-feeds {add:{label,url}} | {remove:"<id or url>"} — the podcast engine's feeds."""
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(length) or b"{}")
-        except ValueError:
-            self._respond({"error": "body is not JSON"}, 400)
+        body = self._json_body()
+        if body is None:
             return
         if not isinstance(body, dict):
             self._respond({"error": "expected a JSON object"}, 400)
@@ -9026,16 +9878,13 @@ class Handler(BaseHTTPRequestHandler):
             self._respond(out, 400 if out.get("error") else 200)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /mix-feeds")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _follow(self) -> None:
         """POST /follow {label[,query,pattern]} adds a weekly show; {remove: "label|key"} drops it.
         The shows cache is keyed by the list, so the next GET /shows builds a fresh one."""
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(length) or b"{}")
-        except ValueError:
-            self._respond({"error": "body is not JSON"}, 400)
+        body = self._json_body()
+        if body is None:
             return
         if not isinstance(body, dict):
             self._respond({"error": "expected a JSON object"}, 400)
@@ -9048,15 +9897,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._respond(out)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /follow")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _request_artist(self) -> None:
         """POST /request-artist {"mbid": "<artist mbid>"} — grab an artist Lidarr lacks."""
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(length) or b"{}")
-        except ValueError:
-            self._respond({"error": "body is not JSON"}, 400)
+        body = self._json_body()
+        if body is None:
             return
         if not isinstance(body, dict):
             self._respond({"error": "expected a JSON object with mbid (artist MusicBrainz id)"}, 400)
@@ -9068,10 +9914,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._respond(request_artist_by_mbid(mbid))
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001 - answer instead of dropping the connection
             log.exception("unexpected failure serving /request-artist")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _artist(self, query: dict) -> None:
         """GET /artist?mbid=<mbid> | /artist?id=<Navidrome artist id> [&refresh=1]."""
@@ -9083,13 +9929,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._respond(artist_by_library_id(artist_id, refresh=refresh))
             except BridgeError as exc:
                 # Same wording /missing uses for an unknown id; this route says 404.
-                self._respond({"error": str(exc)},
-                              404 if "no Navidrome artist" in str(exc) else 502)
+                self._bridge_error(exc, 404 if "no Navidrome artist" in str(exc) else 502)
             except FETCH_ERRORS as exc:
-                self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+                self._fail_upstream("upstream lookup failed", exc)
             except Exception as exc:  # noqa: BLE001 - answer instead of dropping the connection
                 log.exception("unexpected failure serving /artist?id=")
-                self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+                self._fail_upstream("upstream lookup failed", exc)
             return
         if not mbid:
             self._respond({"error": "missing 'mbid' (MusicBrainz id) or 'id' (Navidrome artist id)"},
@@ -9098,10 +9943,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._respond(artist_info(mbid, refresh=refresh))
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001 - answer instead of dropping the connection
             log.exception("unexpected failure serving /artist")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _artist_image(self, query: dict) -> None:
         """GET /artist-image?mbid=…[&name=…] — 302 to the cached artist picture, 404 when none."""
@@ -9117,7 +9962,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_response(302)
         self.send_header("Location", url)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        origin = (self.headers.get("Origin") or "").strip().rstrip("/")
+        if origin and origin in ALLOWED_ORIGINS:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -9131,10 +9979,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._respond(release_group_info(rg_mbid, refresh=refresh))
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001 - answer instead of dropping the connection
             log.exception("unexpected failure serving /release-group")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _top_songs(self, query: dict) -> None:
         """GET /top-songs?mbid=&name=[&limit=20][&refresh=1] — Deezer top tracks + owned flags."""
@@ -9151,23 +9999,30 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._respond(top_songs(mbid, name, limit=limit, refresh=refresh))
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /top-songs")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _shows(self, query: dict) -> None:
-        """GET /shows[?refresh=1] — weekly shows: latest episode online vs the newest you own."""
+        """GET /shows[?refresh=1] — weekly shows: latest episode online vs the newest you own.
+
+        Also carries `hidden`: the labels of built-in shows the owner dropped (POST /follow
+        {"remove": ...}), so the client can offer them back.
+        """
         refresh = (query.get("refresh") or [""])[0].lower() in ("1", "true", "yes")
         try:
-            self._respond(show_follow(force=refresh))
+            out = show_follow(force=refresh)
+            if isinstance(out, dict):
+                out["hidden"] = hidden_show_labels()
+            self._respond(out)
         except BridgeError as exc:
-            self._respond({"error": str(exc)}, 502)
+            self._bridge_error(exc, 502)
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /shows")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _adjacent_artists(self, query: dict) -> None:
         """GET /adjacent-artists[?refresh=1] — artists next to the ones you own sets from."""
@@ -9175,12 +10030,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._respond(adjacent_artists(force=refresh))
         except BridgeError as exc:
-            self._respond({"error": str(exc)}, 502)
+            self._bridge_error(exc, 502)
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /adjacent-artists")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _tracklist(self, query: dict) -> None:
         """GET /tracklist?albumId=<id> | ?videoId=<yt id> — the tracklist of a set."""
@@ -9197,12 +10052,12 @@ class Handler(BaseHTTPRequestHandler):
             self._respond(tracklist(album_id=album_id, video_id=video_id, title=title, artist=artist,
                                      duration_sec=duration_sec, refresh=refresh))
         except BridgeError as exc:
-            self._respond({"error": str(exc)}, 400)
+            self._bridge_error(exc, 400)
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /tracklist")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _dj_sets(self, query: dict) -> None:
         """GET /dj-sets[?limit=200][&refresh=1] — every DJ set the library holds."""
@@ -9214,12 +10069,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._respond(all_dj_sets(limit=limit, force=refresh))
         except BridgeError as exc:
-            self._respond({"error": str(exc)}, 502)
+            self._bridge_error(exc, 502)
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /dj-sets")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _recent(self, query: dict) -> None:
         """GET /recent[?limit=12][&refresh=1] — newest library albums and their tracks."""
@@ -9231,12 +10086,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._respond(recent_additions(limit=limit, refresh=refresh))
         except BridgeError as exc:
-            self._respond({"error": str(exc)}, 502)
+            self._bridge_error(exc, 502)
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /recent")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _latest(self, query: dict) -> None:
         """GET /latest[?limit=12] — new artists, new albums and feed tracks (Discover bottom strip)."""
@@ -9247,12 +10102,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._respond(latest_discoveries(limit=limit))
         except BridgeError as exc:
-            self._respond({"error": str(exc)}, 502)
+            self._bridge_error(exc, 502)
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /latest")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _similar_songs(self, query: dict) -> None:
         """GET /similar-songs?artist=<nd id>[&limit=20][&refresh=1] — fresh neighbour tracks."""
@@ -9268,12 +10123,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._respond(similar_songs(artist, limit=limit, refresh=refresh))
         except BridgeError as exc:
-            self._respond({"error": str(exc)}, 400)
+            self._bridge_error(exc, 400)
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /similar-songs")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _search_tracks(self, query: dict) -> None:
         """GET /search-tracks?q=&limit=20 — Deezer track search (title search on the phone)."""
@@ -9288,12 +10143,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._respond(track_search(q, limit=limit))
         except BridgeError as exc:
-            self._respond({"error": str(exc)}, 400 if "missing 'q'" in str(exc) else 502)
+            self._bridge_error(exc, 400 if "missing 'q'" in str(exc) else 502)
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /search-tracks")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _search(self, query: dict) -> None:
         """GET /search?q=<artist name>[&limit=5] — MusicBrainz artist search (name -> mbid)."""
@@ -9306,12 +10161,13 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             limit = 5
         try:
-            self._respond(artist_search(q, limit=limit))
+            refresh = (query.get("refresh") or [""])[0].lower() in ("1", "true", "yes")
+            self._respond(artist_search(q, limit=limit, refresh=refresh))
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /search")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _genre(self, query: dict) -> None:
         """GET /genre?tag=<tag>[&limit=30][&refresh=1] (also /tag) — MB artist tag dive."""
@@ -9327,10 +10183,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._respond(genre(tag, limit=limit, refresh=refresh))
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /genre")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _charts(self, query: dict) -> None:
         """GET /charts?genre=<key>[&limit=50][&refresh=1] — genre chart / Top-100 playlist."""
@@ -9343,15 +10199,15 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._respond(charts(genre, limit=limit, refresh=refresh))
         except BridgeError as exc:
-            self._respond({"error": str(exc)}, 400 if "unknown genre" in str(exc) else 502)
+            self._bridge_error(exc, 400 if "unknown genre" in str(exc) else 502)
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /charts")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _remixes(self, query: dict) -> None:
-        """GET /remixes?title=&artist=&limit=25 — iTunes/Deezer/MB-recording/mixlane variants."""
+        """GET /remixes?title=&artist=&limit=25 — iTunes/Deezer/SoundCloud/MB/mixlane/Beatport/Discogs."""
         title = (query.get("title") or [""])[0].strip()
         artist = (query.get("artist") or [""])[0].strip()
         if not title:
@@ -9361,13 +10217,15 @@ class Handler(BaseHTTPRequestHandler):
             limit = int((query.get("limit") or ["25"])[0])
         except ValueError:
             limit = 25
+        # refresh=1: the app's reload button asks for a fresh fan-out instead of the stored answer
+        refresh = (query.get("refresh") or ["0"])[0].strip().lower() in ("1", "true", "yes")
         try:
-            self._respond(remixes(title, artist, limit=limit))
+            self._respond(remixes(title, artist, limit=limit, force=refresh))
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /remixes")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _mix_meta(self, query: dict) -> None:
         """GET /mix-meta?id=&lt;vid&gt; — a mix's real date/views/channel/description."""
@@ -9380,20 +10238,16 @@ class Handler(BaseHTTPRequestHandler):
         artist = ""
         url = ""
         title = ""
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            length = 0
-        if 0 < length <= 64 * 1024:
-            try:
-                body = json.loads(self.rfile.read(length) or b"{}")
-                if isinstance(body, dict):
-                    vid = str(body.get("id") or "")
-                    artist = str(body.get("artist") or "")
-                    url = str(body.get("url") or "")
-                    title = str(body.get("title") or "")
-            except ValueError:
-                pass
+        if (self.headers.get("Content-Length") or "0").strip() not in ("", "0"):
+            body = self._json_body()
+            if body is None:
+                return
+        else:
+            body = {}
+        vid = str(body.get("id") or "")
+        artist = str(body.get("artist") or "")
+        url = str(body.get("url") or "")
+        title = str(body.get("title") or "")
         if not vid:
             vid = (query.get("id") or [""])[0]
         if not artist:
@@ -9416,7 +10270,7 @@ class Handler(BaseHTTPRequestHandler):
             self._respond({"error": msg}, 400 if msg.startswith("missing") else 502)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving %s", label)
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _lib_mixes(self, query: dict) -> None:
         """GET /lib-mixes?artist=&limit=10 - DJ sets already in the library for this artist."""
@@ -9431,10 +10285,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._respond(library_mixes(artist, limit=limit))
         except BridgeError as exc:
-            self._respond({"error": str(exc)}, 502)
+            self._bridge_error(exc, 502)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /lib-mixes")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _mixes(self, query: dict) -> None:
         """GET /mixes?q=&limit=12 — full mixes from the host mixlane (yt-dlp search)."""
@@ -9456,10 +10310,10 @@ class Handler(BaseHTTPRequestHandler):
             self._respond(mixes(q, limit=limit, source=source,
                                 sources=sources_param, per_source=per_source))
         except BridgeError as exc:
-            self._respond({"error": str(exc)}, 502)
+            self._bridge_error(exc, 502)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /mixes")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _preview(self, query: dict) -> None:
         """GET /preview?deezerId=<id> — fresh 30 s preview URL (signed URLs expire in ~15 min)."""
@@ -9470,18 +10324,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._respond(fresh_preview(deezer_id))
         except BridgeError as exc:
-            self._respond({"error": str(exc)}, 400 if "not a Deezer track id" in str(exc) else 502)
+            self._bridge_error(exc, 400 if "not a Deezer track id" in str(exc) else 502)
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /preview")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _preview_auth_ok(self) -> bool:
         """Same guard as the POSTs: /libpreview returns a Navidrome credential URL, so it must
         not be readable by arbitrary LAN web pages (GET routes are otherwise open)."""
-        if not (ALLOWED_ORIGINS or BRIDGE_TOKEN):
-            return True
         origin = (self.headers.get("Origin") or "").strip().rstrip("/")
         client = self.client_address[0] if self.client_address else ""
         token = (self.headers.get("X-NDLB-Token") or "").strip()
@@ -9512,18 +10364,13 @@ class Handler(BaseHTTPRequestHandler):
         if not song_id:
             self._respond({"error": "missing 'id'"}, 400)
             return
-        host_hdr = (self.headers.get("Host") or "").split(":")[0].strip()
-        nav_parsed = urllib.parse.urlparse(NAVIDROME_URL)
-        base = NAVIDROME_URL
-        if host_hdr and host_hdr not in ("127.0.0.1", "localhost"):
-            base = f"http://{host_hdr}:{nav_parsed.port or 4533}"
         try:
-            self._respond(library_preview_url(song_id, base_url=base))
+            self._respond(library_preview_url(song_id, base_url=NAVIDROME_URL))
         except BridgeError as exc:
-            self._respond({"error": str(exc)}, 400 if "not a song id" in str(exc) else 502)
+            self._bridge_error(exc, 400 if "not a song id" in str(exc) else 502)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /libpreview")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _movers(self, query: dict) -> None:
         """GET /movers?genre=<key>&against=<YYYY-MM-DD> — rank changes between the last snapshots."""
@@ -9532,10 +10379,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._respond(_movers(genre, against))
         except BridgeError as exc:
-            self._respond({"error": str(exc)}, 400)
+            self._bridge_error(exc, 400)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /movers")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _history(self, query: dict) -> None:
         """GET /history?genre=<key>&limit=14 — daily rank snapshots."""
@@ -9547,10 +10394,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._respond(_history(genre, limit))
         except BridgeError as exc:
-            self._respond({"error": str(exc)}, 400)
+            self._bridge_error(exc, 400)
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /history")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _escalate(self) -> None:
         """Run the auto-escalation check now (also runs in the sync loop)."""
@@ -9558,7 +10405,7 @@ class Handler(BaseHTTPRequestHandler):
             self._respond({"escalated": escalate_requests()})
         except Exception as exc:  # noqa: BLE001 - answer instead of dropping the connection
             log.exception("escalation check failed")
-            self._respond({"error": f"{type(exc).__name__}: {exc}"}, 502)
+            self._fail_upstream("upstream lookup failed", exc)
 
     def _userscript(self) -> None:
         # Tampermonkey follows @updateURL exactly, so it must be the address the
@@ -9610,7 +10457,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._respond(reap_stalled())
         except FETCH_ERRORS as exc:
-            self._respond({"error": f"could not read Lidarr's queue: {exc}"}, 502)
+            self._fail_upstream("could not read the request queue", exc)
 
     def _sync(self) -> None:
         try:
@@ -9618,7 +10465,8 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             with STATE.lock:
                 STATE.last_error = str(exc)
-            self._respond({"error": str(exc)}, 500)
+            log.warning("sync failed: %s: %s", type(exc).__name__, exc)
+            self._respond({"error": "sync failed"}, 500)
             return
         self._respond(STATE.snapshot())
 
@@ -9626,24 +10474,8 @@ class Handler(BaseHTTPRequestHandler):
     def _track(self) -> None:
         """POST /track {artist,title[,wait]} -> tracklane. Response passed through:
         200 done/already-have, 202 accepted + job id, 404 not found, 502 lane down."""
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            self._respond({"error": "bad Content-Length"}, 400)
-            return
-        if length < 0:  # rfile.read(negative) reads to EOF and pins the thread
-            self._respond({"error": "bad Content-Length"}, 400)
-            return
-        if length > 64 * 1024:
-            self._respond({"error": "body too large"}, 413)
-            return
-        try:
-            body = json.loads(self.rfile.read(length) or b"{}")
-        except ValueError:
-            self._respond({"error": "body is not JSON"}, 400)
-            return
-        if not isinstance(body, dict):
-            self._respond({"error": "expected a JSON object with artist and title"}, 400)
+        body = self._json_body("expected a JSON object with artist and title")
+        if body is None:
             return
         artist = str(body.get("artist") or "").strip()
         title = str(body.get("title") or "").strip()
@@ -9697,9 +10529,10 @@ class Handler(BaseHTTPRequestHandler):
             self._status()
         elif path == "/db-status":
             self._db_status()
-        elif path in ("/sync", "/reap"):
-            # side effects are POST-only and origin/token guarded there; a GET (image tag, no-cors
-            # fetch from any LAN page) must not be able to trigger a sync or a reap
+        elif path in ("/sync", "/reap", "/request", "/request-discography", "/request-artist",
+                      "/escalate", "/mix-fetch", "/track"):
+            # side effects are POST-only and token guarded there; a GET (image tag, no-cors
+            # fetch from any LAN page) must not be able to trigger one
             self._respond({"error": "use POST"}, 405)
         elif path == "/missing":
             self._missing(urllib.parse.parse_qs(parsed.query))
@@ -9717,6 +10550,8 @@ class Handler(BaseHTTPRequestHandler):
             self._artist(urllib.parse.parse_qs(parsed.query))
         elif path == "/release-group":
             self._release_group(urllib.parse.parse_qs(parsed.query))
+        elif path == "/cover":
+            self._cover(urllib.parse.parse_qs(parsed.query))
         elif path == "/top-songs":
             self._top_songs(urllib.parse.parse_qs(parsed.query))
         elif path == "/similar-songs":
@@ -9796,19 +10631,18 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
     def do_POST(self):  # noqa: N802 - required by BaseHTTPRequestHandler
-        if ALLOWED_ORIGINS or BRIDGE_TOKEN:
-            origin = (self.headers.get("Origin") or "").strip().rstrip("/")
-            client = self.client_address[0] if self.client_address else ""
-            token = (self.headers.get("X-NDLB-Token") or "").strip()
-            origin_ok = bool(ALLOWED_ORIGINS) and origin in ALLOWED_ORIGINS
-            token_ok = bool(BRIDGE_TOKEN) and hmac.compare_digest(token.encode(), BRIDGE_TOKEN.encode())
-            loopback_ok = not origin and client in ("127.0.0.1", "::1")
-            if not (origin_ok or token_ok or loopback_ok):
-                log.warning("POST %s refused: origin %r token_present=%s from %s",
-                            self.path, origin, bool(token), client)
-                self._drain_body()
-                self._respond({"error": "origin not allowed"}, 403)
-                return
+        origin = (self.headers.get("Origin") or "").strip().rstrip("/")
+        client = self.client_address[0] if self.client_address else ""
+        token = (self.headers.get("X-NDLB-Token") or "").strip()
+        origin_ok = bool(ALLOWED_ORIGINS) and origin in ALLOWED_ORIGINS
+        token_ok = bool(BRIDGE_TOKEN) and hmac.compare_digest(token.encode(), BRIDGE_TOKEN.encode())
+        loopback_ok = not origin and client in ("127.0.0.1", "::1")
+        if not (origin_ok or token_ok or loopback_ok):
+            log.warning("POST %s refused: origin %r token_present=%s from %s",
+                        self.path, origin, bool(token), client)
+            self._drain_body()
+            self._respond({"error": "origin not allowed"}, 403)
+            return
         path = urllib.parse.urlparse(self.path).path
         if path == "/sync":
             self._sync()
@@ -9835,7 +10669,12 @@ class Handler(BaseHTTPRequestHandler):
             self._respond({"error": "not found"}, 404)
 
     def do_OPTIONS(self):  # noqa: N802 - CORS preflight for POST /request
-        self._send(b"", "text/plain", 204)
+        origin = (self.headers.get("Origin") or "").strip().rstrip("/")
+        if origin and origin in ALLOWED_ORIGINS:
+            self._send(b"", "text/plain", 204)
+            return
+        self.close_connection = True
+        self._respond({"error": "origin not allowed"}, 403)
 
     def log_message(self, fmt, *args):
         log.debug("%s - %s", self.address_string(), fmt % args)
@@ -9844,6 +10683,9 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> None:
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if BOOT_REFUSAL:
+        log.error("%s", BOOT_REFUSAL)
+        raise SystemExit(2)
     threading.Thread(target=sync_loop, daemon=True).start()
     if DB_ENABLED:
         threading.Thread(target=_db_queue_loop, daemon=True).start()
@@ -9859,8 +10701,9 @@ def main() -> None:
         threading.Thread(target=_charts_warm_loop, name="charts-warm", daemon=True).start()
         log.info("charts warm loop started (age %.1fh, scan %.0fs)",
                  CHART_WARM_AGE / 3600.0, CHART_WARM_SCAN)
-    log.info("serving on :%d", LISTEN_PORT)
-    ThreadingHTTPServer(("0.0.0.0", LISTEN_PORT), Handler).serve_forever()
+    log.info("serving on %s:%d (token set: %s, allowed origins: %d)",
+             LISTEN_HOST, LISTEN_PORT, "yes" if BRIDGE_TOKEN else "no", len(ALLOWED_ORIGINS))
+    ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler).serve_forever()
 
 
 if __name__ == "__main__":

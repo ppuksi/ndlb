@@ -1,3 +1,6 @@
+# BIND_ADDR: the host address the ports are published on. 127.0.0.1 (default) means only this
+# machine can reach them. Set BIND_ADDR=0.0.0.0 in .env when the clients run on other machines
+# (a phone, a desktop), or to your LAN IP. Do not publish these on a public interface.
 services:
   bridge:
     build: ./bridge
@@ -8,9 +11,12 @@ services:
     environment:
       STATE_DIR: /state
       LISTEN_PORT: "8687"
+      # Inside the container the bridge listens on all interfaces; what the HOST exposes is
+      # the BIND_ADDR publish below.
+      LISTEN_HOST: "0.0.0.0"
       MUSICDB_URL: "http://musicdb:8691"
     ports:
-      - "8687:8687"
+      - "${BIND_ADDR:-127.0.0.1}:8687:8687"
     volumes:
       - bridge-state:/state
     depends_on:
@@ -28,7 +34,7 @@ services:
       MUSICDB_HOME: /srv/musicdb
       MUSICDB_PORT: "8691"
     ports:
-      - "8691:8691"
+      - "${BIND_ADDR:-127.0.0.1}:8691:8691"
     volumes:
       - musicdb-state:/srv/musicdb
     security_opt:
@@ -46,7 +52,7 @@ services:
       GIGS_HOME: /srv/gigs
       GIGS_PORT: "8692"
     ports:
-      - "8692:8692"
+      - "${BIND_ADDR:-127.0.0.1}:8692:8692"
     volumes:
       - gigs-state:/srv/gigs
     security_opt:
