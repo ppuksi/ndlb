@@ -1,7 +1,9 @@
 FROM python:3.12-alpine
 
 WORKDIR /app
-COPY bridge.py panel.user.js ./
+# The bridge is bridge.py + the ndlb/ package (split at S1). Both must be in the build
+# context; docker fails the build with `stat /ndlb: no such file or directory` otherwise.
+COPY bridge.py ndlb/ panel.user.js ./
 
 ENV STATE_DIR=/state \
     LISTEN_PORT=8687 \
