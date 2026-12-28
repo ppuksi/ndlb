@@ -104,9 +104,8 @@ Necessary:
 | variable | what |
 |---|---|
 | `NAVIDROME_URL` / `NAVIDROME_USER` / `NAVIDROME_PASS` | library |
+| `NAVIDROME_PREVIEW_USER` / `NAVIDROME_PREVIEW_PASS` | optional: a separate (non-admin) Navidrome account for `/libpreview` stream links, so a leaked preview URL is not the bridge's own user; empty = use `NAVIDROME_USER`/`NAVIDROME_PASS` |
 | `NAVIDROME_PUBLIC_URL` | optional: the Navidrome URL clients use for the `/libpreview` stream link (set it when the bridge talks to Navidrome on loopback but clients reach it on the LAN; defaults to `NAVIDROME_URL`) |
-| `NAVIDROME_PREVIEW_USER` / `NAVIDROME_PREVIEW_PASS` | optional: a separate (non-admin) Navidrome account for `/libpreview` stream links, so a leaked preview URL is not the bridge's own user; empty = `NAVIDROME_USER` / `NAVIDROME_PASS` |
-| `GIGS_URL` / `GIGS_TIMEOUT` | the gigs service the `/gigs/*` module proxy forwards to (`GIGS_URL`, empty = the module is reported not configured) and its socket timeout in seconds (default `8`) |
 | `LIDARR_URL` / `LIDARR_API_KEY` | missing albums, request queue |
 | `BRIDGE_TOKEN` | shared secret on client POSTs and `/libpreview` (`X-NDLB-Token`) |
 | `ALLOWED_ORIGINS` | browser origins allowed to read answers and POST without the token (the panel) |
@@ -121,7 +120,10 @@ Common extras:
 - `MUSICDB_ENABLED=false`: no cache, every read is a live lookup. Slower.
 - `KIWIX_URL`: local Kiwix Wikipedia mirror for artist bios; without it the public Wikipedia API
   is used.
-- `GIGS_*`: gigs service config, see `docs/SERVICES.md` and `gigs/README.md`.
+- `GIGS_*`: gigs service config, see `docs/SERVICES.md` and `gigs/README.md`. The bridge proxy
+  needs `GIGS_URL` (base URL of the gigs service; empty = the module is not configured) and
+  `GIGS_TIMEOUT` (seconds, default 8); it then forwards `/gigs/*` verbatim and lists the module in
+  `/modules`.
 - `musicdb`: runs with the bridge in the compose file; env and API in `musicdb/README.md`,
   compose notes in `docs/SERVICES.md`.
 - `DISCOGS_TOKEN` (or `DISCOGS_KEY` + `DISCOGS_SECRET`): Discogs lookups for missing albums
@@ -136,22 +138,24 @@ GET: `/status` `/db-status` `/missing` `/importable` `/discover` `/similar` `/si
 `/recent` `/shows` `/adjacent-artists` `/tracklist` `/search` `/genre` `/search-tracks`
 `/charts` `/remixes` `/mixes` `/lib-mixes` `/mix-meta` `/mix-job` `/preview` `/movers`
 `/history` `/libpreview` `/artist-image` `/cover` `/mix-engines` `/mix-feeds` `/follow`
-`/track/<job id>`.
+`/chart-catalog` `/views` `/views/<name>` `/track/<job id>` `/modules`.
 
-Modules and view specs (the bridge code lives in the `bridge/ndlb/` package since the split;
-`bridge/bridge.py` is the entry point that launches it):
+`/modules` reports the module registry: for each proxied lane (today: `gigs`) whether it is
+configured and reachable, its prefix, contract version and capabilities, plus the bridge-level
+`capabilities` list (`modules:v1`, `chart-catalog`, `mix-engines`, `genre-hub`, `views`) a client
+can feature-detect from. It answers liveness only, never an upstream payload.
 
-- `GET /modules` — the module envelope clients gate their gigs surfaces on: `api_version`,
-  `capabilities` (`modules:v1`, `chart-catalog`, `mix-engines`, `genre-hub`, `views`) and
-  `modules.<id>` rows with `configured`, `available`, `contract`, `prefix`, `capabilities` and the
-  live health probe (`last_probe_ms`, `probe_age_s`, `detail` on failure). The gigs module is
-  reached through the module proxy: `GET/POST/DELETE /gigs/*` (prefix `/gigs/`, contract v1).
-- `GET /chart-catalog` — every chart the bridge serves (`charts[]` `{key, label, kind}`), the
-  picker grouping (`groups[]` `{key, label, items[{key,label}]}`), `default`, `tag_lanes` and
-  `tag_aliases`. Pure data, no upstream call; clients read it instead of keeping a chart list.
-- `GET /views` — the index of the per-page JSON specs the desktop client renders, and
-  `GET /views/<name>` one spec (`charts`, `album`, `artist`, `discover-tag`). `GET /genre-hub?tag=`
-  answers the genre dive's strips, its chart lane and whether the tag is empty.
+`/views` is the index of the per-page JSON specs the desktop client renders, and `/views/<name>`
+one spec (`charts`, `album`, `artist`, `discover-tag`): a page described as data — endpoint refs,
+blocks, slots, formatters and widgets from a closed vocabulary — so the client draws it without a
+hand-written body. `views` is the newest capability in `/modules`; a client that does not see it
+falls back to its own page code.
+
+`/chart-catalog` is the bridge's own chart list: every chart in `CHART_GENRES` with its label
+and kind, the default chart key, and the `tag_aliases` map `/genre-hub` resolves a tag with. It
+is pure data (no upstream call), so clients read the chart list and the tag lane from here
+instead of carrying their own copy. A registered prefix (`/gigs/*`) is forwarded to its `GIGS_URL` verbatim
+(GET open, POST and DELETE token guarded) and is listed under the same module name.
 
 POST (token guarded): `/sync` `/reap` `/request` `/request-discography` `/request-artist`
 `/escalate` `/mix-fetch` `/track` `/follow` `/mix-feeds`.
@@ -163,6 +167,9 @@ gigs service: `GET /gigs/events` (`lat`/`lon`/`label` or `loc=<saved id>` as the
 Field reference: `docs/DISCOVER-CONTRACT.md`.
 
 ## Tests
+
+Source layout (thin `bridge.py` entrypoint + the `ndlb/` package and its dependency
+layers): `docs/ARCHITECTURE.md`, section "Package layout".
 
 ```bash
 python3 -m unittest discover -s tests -v

@@ -127,3 +127,30 @@ serialised at one per 3.2 s (about the 20/min the Search API allows). Chart warm
 default (`CHARTS_WARM_ENABLED=1`); a background worker refreshes every chart lane twice a day,
 so a cold chart answers `pending: true` first and the list follows. Set `CHARTS_WARM_ENABLED=0`
 if you do not want the bridge running warm; the 15 fetcher-backed lanes then stay empty.
+
+## Package layout
+
+`bridge/bridge.py` is a thin entrypoint (~33 lines): it puts its own directory on `sys.path`, then
+re-exports `Handler` and `main` so that `python bridge.py` and loading the file by path
+(`tests/test_bridge_auth.py` uses `spec_from_file_location`) both work. Everything else lives in the
+`ndlb` package beside it:
+
+| package | what | layer |
+|---|---|---|
+| `ndlb/config.py` | every `os.environ` read, constants, `BridgeError` | 0 |
+| `ndlb/cache.py` | JSON file caches, TTL helpers | 1 |
+| `ndlb/store.py` | `discover.db` schema, hit/stale/queue/refresh workers, retention | 1 |
+| `ndlb/parsers/` | pure HTML -> rows parsers (charts, tracklist, misc) | 1 |
+| `ndlb/upstream/` | one HTTP client per service (navidrome, lidarr, musicdb, deezer, musicbrainz, itunes, discogs, wiki, lanes, covers) | 2 |
+| `ndlb/domain/` | feature logic: missing, discover, artist, charts, remixes, mixes, requests, shows, preview | 3 |
+| `ndlb/http.py` | `HttpBase`: transport, CORS/auth helpers, `do_OPTIONS`, the two shared routers | 4 |
+| `ndlb/routes/` | `ReadRoutes` (`do_GET` + its methods), `WriteRoutes` (`do_POST`), and `Handler` = their composition | 4 |
+| `ndlb/app.py` | `main()`, `sync_loop`, boot refusal, thread start, server bind | 5 |
+
+Dependency rule: a module may import only from a layer `<=` its own; `config.py` is the only file
+that reads `os.environ`; `http.py` imports `config` only. `ndlb/domain/*` modules have a few cyclic
+edges between each other; those imports sit at the bottom of the file (a comment marks them) so a
+module-level import cannot deadlock the cycle.
+
+Deployment is still one process (`python bridge.py`), the same env names, the same `state/`
+directory. The Dockerfile copies the entrypoint, `ndlb/` and `panel.user.js`.

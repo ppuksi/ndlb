@@ -128,6 +128,8 @@ a client needs beyond the pages above, in short:
 - `GET /discover?artist=<id>|mbid=&mode=` — similar artists + albums; `pending: true` while
   musicdb fills the graph
 - `GET /charts?genre=[&limit=][&refresh=1]` — charts with owned flags; `pending` on a cold lane
+- `GET /chart-catalog` — every chart the bridge serves (`{charts: [{key, label, kind}], default,
+  tag_aliases}`), pure data: the chart list and the `/genre-hub` tag lane come from here
 - `GET /remixes?title=&artist=[&limit=10][&refresh=1]` — seven-source remix rows with per-source
   counts; `refresh=1` forces a fresh fan-out
 - `GET /similar-songs?artist=<navidrome id>[&limit=20][&refresh=1]` — fresh tracks from the
