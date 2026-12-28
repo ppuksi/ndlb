@@ -24,8 +24,8 @@ VIEW_VERSION = 1
 
 # What a spec may name. The client mirrors these in kit/spec.ts; a name missing on either side is
 # a fallback-to-legacy, never a half-rendered page.
-BLOCK_KINDS = ("title", "chips", "section", "note", "component", "detailHeader", "tracklist", "cardGrid", "group")
-ROW_KINDS = ("track", "mover")
+BLOCK_KINDS = ("title", "chips", "section", "note", "component", "detailHeader", "tracklist", "cardGrid", "group", "header")
+ROW_KINDS = ("track", "mover", "release")
 VERBS = (
     "navigate",
     "openArtistByName",
@@ -40,19 +40,32 @@ VERBS = (
     "openModal",
     "component",
 )
-FORMATTERS = ("chartLimit", "mixQuery", "moversMeta", "moversNote")
+FORMATTERS = (
+    "chartLimit",
+    "mixQuery",
+    "moversMeta",
+    "moversNote",
+    # the tag page's wording, kept on the client side of the lane: the bridge serves the lane
+    # (genre, curated label, borrowed-from tag), the client writes the sentence
+    "laneHeading",
+    "laneTitle",
+    "artistsIn",
+    "newIn",
+    "noLaneTag",
+)
 # The client registers one hook per endpoint; the bridge must serve the path it maps to.
 ENDPOINT_PATHS = {
     "charts": "/charts",
     "movers": "/movers",
-    "chart-catalog": "/chart-catalog",
     "album": "/release-group",
     "similar-albums": "/similar-albums",
     "artist": "/artist",
     "top-songs": "/top-songs",
-    # served by the gigs module proxy (not a literal in the read dispatch), so no spec names it:
-    # the artist page's gigs strip keeps its own read (the row is a date/venue row, not a track row)
-    "gigs": "/gigs/events",
+    # v80: the tag page's two reads. `tag-charts` is /charts again, named apart because the client
+    # renders it with the tag lane's wording and the tag page's own query key (it is not the Top
+    # Lists chart: no picker, 15 rows, no background poll).
+    "genre-hub": "/genre-hub",
+    "tag-charts": "/charts",
 }
 ENDPOINTS = tuple(ENDPOINT_PATHS)
 # State-bearing client surfaces a spec may reference (the escape hatch, by name only).
@@ -74,6 +87,9 @@ WHEN_KEYS = ("param", "from", "equals", "in", "notEquals")
 GROUP_LAYOUTS = ("columns", "duo")
 # The text treatments a `note` block may name (`bio` is the artist page's paragraph).
 NOTE_VARIANTS = ("bio",)
+# Where a chip row's options come from: the chart catalog's grouped picker, or an endpoint def's
+# own list (the tag page's artist / similar-genre strips). `read` chips name a `data` block.
+CHIPS_SOURCES = ("chart-catalog", "read")
 
 
 # --------------------------------------------------------------------------------------------------
@@ -388,10 +404,145 @@ ARTIST = {
     ],
 }
 
+# --------------------------------------------------------------------------------------------------
+# The genre dive (/discover/tag?tag=...). One read carries the page: `GET /genre-hub` answers the
+# tagged artists, the similar genres, the new releases and the hot movers for one tag, and now
+# also the tag's chart *lane* (`lane`) and whether the tag has anything at all (`empty`).
+#
+# The lane is why this page could not be a spec before v80. Every region depends on it - the
+# heading's second line, the Top tracks section's existence, its title ("Top tracks · House") and
+# its read's genre (`house`, which is not the tag for "deep house") - and resolving it (exact
+# alias -> whole-word rule -> one hop through the similar genres) is a computation. It runs in
+# the bridge, next to TAG_LANES, so the spec only substitutes: `data:genre-hub.lane.genre` is the
+# section's read and its show/hide, `lane.title`/`lane.heading` are the two lines of wording.
+#
+# Two additions carry it on the client side:
+#
+#   header  - `.header` > `.heading` > `.title` + `.source`: a page heading with a sub-line, which
+#             `title` cannot draw (a bare `.title` div) and `detailHeader` cannot either (that is
+#             a detail surface: picture box, facts, tag chips, nav).
+#   release - the New-in-this-tag row: an empty cover box, a title and an artist in one meta
+#             column, and the owned play / "In library" mark. It is not a `track` row: `TrackRow`
+#             always emits its two `.trackSlot` spans and the `.trackAction` wrapper, and this row
+#             is a `songCols` block instead. It carries no per-row state, so it is a row kind and
+#             not a widget.
+#
+# The chips strips are `chips` blocks with `source: read`: the endpoint def maps the read's
+# artists / similar genres to chip options (label, per-chip title, the verb a click resolves),
+# and the renderer draws one plain `.chipRow` - the catalog picker's two grouped rows are the
+# other source.
+#
+# The `tagRefresh` param is the note's Retry: it is part of the hub read's query key, so a Retry
+# is one new key (the page's old Retry refetched the tag probe, which is now the bridge's job).
+# --------------------------------------------------------------------------------------------------
+
+def _tag_read(pick: str) -> dict:
+    """One strip's read: the hub for this tag, plus which strip of the answer it draws."""
+    return {
+        "endpoint": "genre-hub",
+        "params": {
+            "tag": {"from": "url:tag"},
+            "limit": 12,
+            "pick": pick,
+            "refreshTick": {"from": "param:tagRefresh"},
+        },
+    }
+
+
+DISCOVER_TAG = {
+    "version": VIEW_VERSION,
+    "view": "discover-tag",
+    "read": {
+        "endpoint": "genre-hub",
+        "params": {
+            "tag": {"from": "url:tag"},
+            "limit": 12,
+            "refreshTick": {"from": "param:tagRefresh"},
+        },
+    },
+    "blocks": [
+        {
+            "kind": "header",
+            "title": {"from": "url:tag"},
+            # "genre dive · Top tracks from the House chart" / plain "genre dive" with no lane
+            "sub": {"fmt": "laneHeading", "of": {"from": "data:genre-hub.lane"}},
+        },
+        {
+            "kind": "section",
+            # no lane, no Top tracks section (the legacy page's `lane ? <Section/> : null`)
+            "when": {"from": "data:genre-hub.lane.genre", "notEquals": ""},
+            "title": {"fmt": "laneTitle", "of": {"from": "data:genre-hub.lane"}},
+            "data": {
+                "endpoint": "tag-charts",
+                "params": {
+                    # the resolved lane's genre, never the tag: /charts does not resolve tags
+                    "genre": {"from": "data:genre-hub.lane.genre"},
+                    "limit": 15,
+                    # the action line's wording when the lane was borrowed from a similar genre
+                    "laneVia": {"from": "data:genre-hub.lane.via"},
+                },
+            },
+            "row": "track",
+            # one `.songList` column, as the page always drew the tag's chart
+            "columns": False,
+            # the golden R on every row here: the legacy page passed onRemix unconditionally, and
+            # every lane TAG_LANES can produce is in the client's remix-eligible set
+            "remixes": True,
+            "empty": "No tracks for this chart.",
+            "errorPrefix": "Chart lookup failed: ",
+        },
+        {
+            "kind": "section",
+            "when": {"from": "data:genre-hub.has.artists", "equals": "true"},
+            "title": {"fmt": "artistsIn", "of": {"from": "url:tag"}},
+            "action": "tagged with this genre",
+            "blocks": [
+                {"kind": "chips", "source": "read", "data": _tag_read("artists")},
+            ],
+        },
+        {
+            "kind": "section",
+            "when": {"from": "data:genre-hub.has.similar", "equals": "true"},
+            "title": "Similar genres",
+            "action": "tag co-occurrence",
+            "blocks": [
+                {"kind": "chips", "source": "read", "data": _tag_read("similar-genres")},
+            ],
+        },
+        {
+            "kind": "section",
+            "when": {"from": "data:genre-hub.has.new", "equals": "true"},
+            "title": {"fmt": "newIn", "of": {"from": "url:tag"}},
+            "action": "releases in the last 180 days",
+            "data": _tag_read("new"),
+            "row": "release",
+            "columns": False,
+        },
+        {
+            "kind": "section",
+            "when": {"from": "data:genre-hub.has.movers", "equals": "true"},
+            "title": "Hot",
+            "action": "chart movers",
+            "data": _tag_read("movers"),
+            "row": "track",
+            "columns": False,
+            "remixes": True,
+        },
+        {
+            "kind": "note",
+            # the bridge's own answer: no lane and nothing tagged with it is known
+            "when": {"from": "data:genre-hub.empty", "equals": "true"},
+            "text": {"fmt": "noLaneTag", "of": {"from": "url:tag"}},
+            "retryParam": "tagRefresh",
+        },
+    ],
+}
+
 VIEWS: dict[str, dict] = {
     "charts": CHARTS,
     "album": ALBUM,
     "artist": ARTIST,
+    "discover-tag": DISCOVER_TAG,
 }
 
 
@@ -527,13 +678,28 @@ def validate(spec: dict) -> list[str]:
                 else:
                     walk(block["blocks"], f"{at}.blocks")
             elif kind == "chips":
-                if not block.get("param"):
+                source = block.get("source")
+                if source not in CHIPS_SOURCES:
+                    problems.append(f"{at}: unknown chips source {source!r}")
+                elif source == "read":
+                    if "data" not in block:
+                        problems.append(f"{at}: chips without data")
+                    else:
+                        problems.extend(_data_problems(block["data"], f"{at}.data"))
+                elif not block.get("param"):
                     problems.append(f"{at}: chips without a param")
-                if block.get("source") != "chart-catalog":
-                    problems.append(f"{at}: unknown chips source {block.get('source')!r}")
                 for key in ("default", "defaultLabel", "labelParam"):
                     if key in block and not isinstance(block[key], str):
                         problems.append(f"{at}: chips.{key} is not a string")
+            elif kind == "header":
+                # a page heading with a sub-line: the title is the route's data, the sub-line is
+                # usually a formatter over the page read (the tag page's lane)
+                if "title" not in block:
+                    problems.append(f"{at}: header without a title")
+                else:
+                    problems.extend(_slot_problems(block["title"], f"{at}.title"))
+                if "sub" in block:
+                    problems.extend(_slot_problems(block["sub"], f"{at}.sub"))
             elif kind == "component":
                 if block.get("name") not in WIDGETS:
                     problems.append(f"{at}: unknown widget {block.get('name')!r}")
@@ -583,8 +749,12 @@ def validate(spec: dict) -> list[str]:
                 if "blocks" in block:
                     walk(block["blocks"], f"{at}.blocks")
                 # a row needs data to render, and data without a row renders nothing useful
-                if ("data" in block) != ("row" in block or "blocks" in block):
-                    problems.append(f"{at}: a section needs data with a row, or blocks")
+                # (a blocks-only section is legal: it is the page's own wrapper around child
+                # blocks - the tag page's chip strips; v76 named this rule too strict)
+                if "data" in block and "row" not in block:
+                    problems.append(f"{at}: a section with data needs a row")
+                if "row" in block and "data" not in block:
+                    problems.append(f"{at}: a section row needs data")
 
     walk(blocks, "blocks")
     return problems

@@ -641,6 +641,64 @@ TAG_LANES: dict[str, tuple[str, str]] = {
     "vocal trance": ("trance", "Trance"),
 }
 
+# The whole-word half of the tag -> lane resolution, in table order (the hardstyle family is
+# checked first: "rawstyle" would otherwise match nothing). Tokens, not substrings - "hard techno"
+# must not resolve to the hardcore family.
+TAG_LANE_WORDS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("hardstyle-com", "Hardstyle.com Top 100", ("hardstyle", "rawstyle", "rawphoric")),
+    (
+        "hardcore-com",
+        "Hardstyle.com Hardcore Top 100",
+        ("gabber", "hardcore", "uptempo", "terror", "speedcore", "frenchcore"),
+    ),
+)
+
+# `-`, `/`, `&`, `,`, `+` and whitespace all separate a tag into words ("drum-and-bass" ->
+# drum, and, bass), the same split the tag page used.
+_TAG_SEPARATORS = str.maketrans({char: " " for char in "-/&,+ "})
+
+
+def _tag_tokens(value: str) -> list[str]:
+    return [token for token in (value or "").translate(_TAG_SEPARATORS).strip().lower().split() if token]
+
+
+def _tag_word_lane(tag: str) -> dict | None:
+    tokens = _tag_tokens(tag)
+    for genre, label, words in TAG_LANE_WORDS:
+        if any(word in tokens for word in words):
+            return {"genre": genre, "label": label}
+    return None
+
+
+def resolve_tag_lane(tag: str, similar: list[dict] | None = None) -> dict | None:
+    """The chart lane a MusicBrainz tag dives into, or None.
+
+    Three steps, in this order (the tag page did this in the client until v80, when the page
+    became a spec: a spec substitutes, it does not compute, so the resolution moved next to the
+    tables it reads):
+
+        (a) the curated TAG_LANES hit for the tag as written;
+        (b) a whole-word rule over the tag (the hardstyle / hardcore families);
+        (c) ONE hop through the hub's similar genres, best lift first, resolved by (a) or (b).
+
+    `via` is the similar genre the lane was borrowed from - it is drawn on screen ("mapped
+    through …"), so it is the tag as the hub spelled it, not a normalised copy.
+    """
+    hit = TAG_LANES.get((tag or "").strip().lower())
+    if hit:
+        return {"genre": hit[0], "label": hit[1]}
+    word = _tag_word_lane(tag)
+    if word:
+        return word
+    for sg in sorted(similar or [], key=lambda item: -(item.get("lift") or 0)):
+        name = (sg.get("tag") or "").strip()
+        if not name:
+            continue
+        hit = TAG_LANES.get(name.lower()) or _tag_word_lane(name)
+        if hit:
+            return {"genre": hit[0], "label": hit[1], "via": sg.get("tag") or name}
+    return None
+
 
 # The picker grouping of the chart list. The desktop client drew these groups itself (an 80-line
 # table in charts-page.tsx); a chart that exists in CHART_GENRES but in no group here still shows

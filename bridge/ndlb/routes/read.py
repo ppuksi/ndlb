@@ -10,7 +10,7 @@ import urllib.request
 
 from ndlb.config import ALLOWED_ORIGINS, BridgeError, FETCH_ERRORS, NAVIDROME_PUBLIC_URL, NAVIDROME_URL, PANEL_PATH, PUBLIC_SCRIPT_URL, log
 from ndlb.domain.artist import artist_by_library_id, artist_image_url, artist_info, artist_search, genre, release_group_info, top_songs
-from ndlb.domain.charts import _chart_genre_for_tag, _history, _movers, chart_catalog, charts
+from ndlb.domain.charts import _chart_genre_for_tag, _history, _movers, chart_catalog, charts, resolve_tag_lane
 from ndlb.domain.discover import _discover_from_musicdb, discover_for_artist, latest_discoveries, similar_songs
 from ndlb.domain.missing import missing_albums
 from ndlb.domain.mixes import adjacent_artists, all_dj_sets, library_mixes, mix_engines_payload, mix_feeds_payload, mixes, recent_additions, tracklist
@@ -219,7 +219,14 @@ class ReadRoutes:
             self._fail_upstream("upstream lookup failed", exc)
 
     def _genre_hub(self, query: dict) -> None:
-        """GET /genre-hub?tag=&limit= — proxy musicdb + fill hot.movers from /movers buckets."""
+        """GET /genre-hub?tag=&limit= — proxy musicdb + fill hot.movers from /movers buckets.
+
+        The answer also carries the tag's chart *lane* (`lane`: the genre, its curated label and
+        the similar genre it was borrowed from, if any) and `empty` ("no lane and nothing tagged
+        with it is known"). Both used to be computed by the tag page; the page is a spec now
+        (v80), and a spec substitutes - it cannot resolve a lane - so the resolution sits next
+        to TAG_LANES. The two fields are additive: every other consumer ignores them.
+        """
         tag = (query.get("tag") or [""])[0].strip()
         if not tag:
             self._respond({"error": "missing 'tag'"}, 400)
@@ -241,6 +248,33 @@ class ReadRoutes:
                         md.setdefault("hot", {})["note"] = mv["message"]
                 except FETCH_ERRORS as exc:
                     log.debug("genre-hub movers for %s: %s", g, exc)
+            # the artists strip's fallback: musicdb's graph may know the tag and no artists yet,
+            # in which case the MusicBrainz tag probe is the answer (the page asked both itself
+            # before v80; the same read, one hop closer to the data)
+            if not md.get("artists"):
+                try:
+                    md["artists"] = genre(tag, limit=5).get("artists") or []
+                except FETCH_ERRORS as exc:
+                    log.debug("genre-hub tag probe for %s: %s", tag, exc)
+            # Every strip is answered, present or empty, so a spec's show/hide can name one value:
+            # `has` says which strips have rows, `empty` says "no lane and nothing at all".
+            # (A spec's `when` compares one resolved value to a literal; `artists.length` would be
+            # undefined before the answer lands, and "undefined != 0" would draw empty strips.)
+            md["artists"] = md.get("artists") or []
+            md["similar_genres"] = md.get("similar_genres") or []
+            md["new"] = md.get("new") or []
+            hot = md.setdefault("hot", {})
+            hot["movers"] = hot.get("movers") or []
+            lane = resolve_tag_lane(tag, md.get("similar_genres"))
+            if lane:
+                md["lane"] = lane
+            md["has"] = {
+                "artists": bool(md["artists"]),
+                "similar": bool(md["similar_genres"]),
+                "new": bool(md["new"]),
+                "movers": bool(hot["movers"]),
+            }
+            md["empty"] = not (lane or any(md["has"].values()))
             md["cached"] = True
             self._respond(md)
         except FETCH_ERRORS as exc:
@@ -755,11 +789,13 @@ class ReadRoutes:
         No path rewrite, no cache: the query string goes over as-is, the request body only for
         POST/PUT/PATCH (bounded by MAX_BODY_BYTES), and the response is copied with its own
         status, Content-Type and raw bytes (the ICS feed is text/calendar).
+
+        Every caller checks `registry_row_for(path)` first (do_GET / do_POST / do_DELETE), so an
+        unregistered path never arrives here; the old `unknown_module` 404 branch was unreachable
+        and is gone (cassandra L1, 2026-12-28). A None row would now raise and the request would
+        fail loudly instead of pretending to be a module error.
         """
         row = registry_row_for(path)
-        if row is None:
-            self._respond({"error": "unknown_module"}, 404)
-            return
         parsed = urllib.parse.urlparse(self.path)
         body = None
         ctype = self.headers.get("Content-Type")

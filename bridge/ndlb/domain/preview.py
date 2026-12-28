@@ -54,8 +54,16 @@ def library_preview_url(song_id: str, base_url: str | None = None) -> dict:
     song_id = (song_id or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]{4,64}", song_id):
         raise BridgeError(f"{song_id!r} is not a song id")
-    preview_user = NAVIDROME_PREVIEW_USER or NAVIDROME_USER
-    preview_pass = NAVIDROME_PREVIEW_PASS or NAVIDROME_PASS
+    # The preview account is all-or-nothing: a half-set pair would pair a user from one account
+    # with the password of the other and hand out a stream URL that 403s (cassandra L2).
+    preview_user = (NAVIDROME_PREVIEW_USER or "").strip()
+    preview_pass = NAVIDROME_PREVIEW_PASS or ""
+    if preview_user or preview_pass:
+        if not (preview_user and preview_pass):
+            raise BridgeError(
+                "NAVIDROME_PREVIEW_USER and NAVIDROME_PREVIEW_PASS must be set together (or both left empty)")
+    else:
+        preview_user, preview_pass = NAVIDROME_USER, NAVIDROME_PASS
     if not (preview_user and preview_pass):
         raise BridgeError("NAVIDROME_USER / NAVIDROME_PASS are not set")
     salt = secrets.token_hex(8)
