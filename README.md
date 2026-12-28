@@ -151,10 +151,12 @@ the bridge does for you (any path under the prefix, any query, raw bytes back, s
 and the v1 limits are in `docs/MODULES.md`.
 
 `/views` is the index of the per-page JSON specs the desktop client renders, and `/views/<name>`
-one spec (`charts`, `album`, `artist`, `discover-tag`): a page described as data — endpoint refs,
-blocks, slots, formatters and widgets from a closed vocabulary — so the client draws it without a
-hand-written body. `views` is the newest capability in `/modules`; a client that does not see it
-falls back to its own page code.
+one spec (`charts`, `album`, `artist`, `discover`, `discover-tag`): a page described as data —
+endpoint refs, blocks, slots, formatters and widgets from a closed vocabulary — so the client
+draws it without a hand-written body. A spec may also declare `urlParams` (the Discover page's
+`tab`), page params the client mirrors into the URL query so Back lands on the tab you left.
+`views` is the newest capability in `/modules`; a client that does not see it falls back to its
+own page code.
 
 `/chart-catalog` is the bridge's own chart list: every chart in `CHART_GENRES` with its label
 and kind, the default chart key, and the `tag_aliases` map `/genre-hub` resolves a tag with. It
