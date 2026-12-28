@@ -74,7 +74,8 @@ That is what makes a new lane cheap.
   `GET <upstream><health.path>` (budget `budget_ms`, cached `cache_s`); the upstream's own health
   payload is never forwarded.
 - **CORS**: an allowed origin gets `Access-Control-Allow-Methods` from the row's `auth` verbs.
-- **Conformance tests**: `tests/test_modules_conformance.py` spins a fake upstream and checks the
+- **Conformance tests**: `tests/test_modules_conformance.py` ships in this repo and spins a fake
+  upstream and checks the
   envelope shape, probe caching, unconfigured module, verbatim forwarding, the POST/DELETE token
   gate, raw non-JSON bytes, 502 refused, 504 slow, `refresh=1` no-cache, and that no upstream
   payload leaks through `/modules`. Copy it for the new lane:

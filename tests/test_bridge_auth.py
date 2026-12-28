@@ -132,6 +132,14 @@ class BridgeAuthTests(unittest.TestCase):
         status, _, _ = self.call("/libpreview?id=abc", headers={"Origin": ORIGIN_BAD})
         self.assertEqual(status, 403)
 
+    def test_bridge_error_4xx_answers_json_instead_of_dropping_the_connection(self):
+        """A 400 raised as BridgeError used to recurse in _bridge_error (RecursionError) and kill
+        the connection. /tracklist with no id is the shortest such path."""
+        status, headers, raw = self.call("/tracklist")
+        self.assertEqual(status, 400)
+        self.assertEqual(headers.get("Content-Type"), "application/json")
+        self.assertIn("albumId", json.loads(raw).get("error", ""))
+
     def test_post_needs_token_or_origin(self):
         status, _, _ = self.call(
             "/request", method="POST",
