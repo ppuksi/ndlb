@@ -80,6 +80,16 @@ WIDGETS = (
     "artistSingles",
     "artistUnresolved",
     "djSets",
+    # v84: the Discover landing's state-bearing surfaces. The page is almost all state (seed,
+    # mode, requests, search, three tabs, two song rails with their own refresh), so the spec
+    # carries its structure (tab strip, the when-conditions, the order) and the state stays in
+    # these widgets, as the rule says: a spec references state-bearing components, never
+    # restates them.
+    "discoverTabs",
+    "freshDiscoveries",
+    "recentAdded",
+    "discoverBoard",
+    "discoverSongs",
 )
 REF_SCHEMES = ("param", "url", "data", "row", "pref")
 WHEN_KEYS = ("param", "from", "equals", "in", "notEquals")
@@ -538,11 +548,53 @@ DISCOVER_TAG = {
     ],
 }
 
+# --------------------------------------------------------------------------------------------------
+# The Discover landing (/discover). Two other tabs (New & Fresh, Latest) live in the same page and
+# are switched by the `tab` param, which is mirrored into the URL (`urlParams`) so that opening an
+# album from a tab and pressing Back lands on the tab you left - the behaviour the hand-written
+# page had.
+#
+# The body is state all the way down: the seed (an explicit artist, the playing song, or the
+# bridge's random pick), the similarity mode, a "Reshuffle" roll, the artist lookup, per-row
+# request state, the similar-songs rail's own refresh. Per the spec rule that state is a named
+# widget, so this spec carries the structure and the when-conditions; the widgets carry the state.
+# --------------------------------------------------------------------------------------------------
+
+DISCOVER = {
+    "version": VIEW_VERSION,
+    "view": "discover",
+    "urlParams": ["tab"],
+    "blocks": [
+        {"kind": "component", "name": "discoverTabs"},
+        {
+            "kind": "component",
+            "name": "freshDiscoveries",
+            "when": {"param": "tab", "equals": "fresh"},
+        },
+        {
+            "kind": "component",
+            "name": "recentAdded",
+            "when": {"param": "tab", "equals": "latest"},
+        },
+        {
+            "kind": "component",
+            "name": "discoverBoard",
+            "when": {"param": "tab", "in": ["", "discover"]},
+        },
+        {
+            "kind": "component",
+            "name": "discoverSongs",
+            "when": {"param": "tab", "in": ["", "discover"]},
+        },
+    ],
+}
+
 VIEWS: dict[str, dict] = {
     "charts": CHARTS,
     "album": ALBUM,
     "artist": ARTIST,
     "discover-tag": DISCOVER_TAG,
+    "discover": DISCOVER,
 }
 
 
@@ -649,6 +701,13 @@ def validate(spec: dict) -> list[str]:
     if "read" in spec:
         # the page's own read: one endpoint + params, the source of `data:` conditions
         problems.extend(_data_problems(spec["read"], "read"))
+    if "urlParams" in spec:
+        # page params the client mirrors into the URL query (the Discover tabs' `tab`): names only,
+        # the page state itself still lives in the client
+        url_params = spec["urlParams"]
+        if not isinstance(url_params, list) or not all(
+                isinstance(name, str) and name for name in url_params):
+            problems.append("urlParams must be a list of non-empty strings")
 
     def walk(items: list, path: str) -> None:
         for i, block in enumerate(items):
