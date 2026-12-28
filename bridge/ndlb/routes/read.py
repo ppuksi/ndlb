@@ -792,8 +792,8 @@ class ReadRoutes:
 
         Every caller checks `registry_row_for(path)` first (do_GET / do_POST / do_DELETE), so an
         unregistered path never arrives here; the old `unknown_module` 404 branch was unreachable
-        and is gone (cassandra L1, 2026-12-28). A None row would now raise and the request would
-        fail loudly instead of pretending to be a module error.
+        and is gone (cassandra L1, 2026-12-28). A None row would now fail on the first attribute
+        access (a raw TypeError, not a BridgeError) instead of pretending to be a module error.
         """
         row = registry_row_for(path)
         parsed = urllib.parse.urlparse(self.path)

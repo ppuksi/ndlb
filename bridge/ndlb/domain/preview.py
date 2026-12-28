@@ -57,7 +57,7 @@ def library_preview_url(song_id: str, base_url: str | None = None) -> dict:
     # The preview account is all-or-nothing: a half-set pair would pair a user from one account
     # with the password of the other and hand out a stream URL that 403s (cassandra L2).
     preview_user = (NAVIDROME_PREVIEW_USER or "").strip()
-    preview_pass = NAVIDROME_PREVIEW_PASS or ""
+    preview_pass = (NAVIDROME_PREVIEW_PASS or "").strip()
     if preview_user or preview_pass:
         if not (preview_user and preview_pass):
             raise BridgeError(
