@@ -105,6 +105,8 @@ Necessary:
 |---|---|
 | `NAVIDROME_URL` / `NAVIDROME_USER` / `NAVIDROME_PASS` | library |
 | `NAVIDROME_PUBLIC_URL` | optional: the Navidrome URL clients use for the `/libpreview` stream link (set it when the bridge talks to Navidrome on loopback but clients reach it on the LAN; defaults to `NAVIDROME_URL`) |
+| `NAVIDROME_PREVIEW_USER` / `NAVIDROME_PREVIEW_PASS` | optional: a separate (non-admin) Navidrome account for `/libpreview` stream links, so a leaked preview URL is not the bridge's own user; empty = `NAVIDROME_USER` / `NAVIDROME_PASS` |
+| `GIGS_URL` / `GIGS_TIMEOUT` | the gigs service the `/gigs/*` module proxy forwards to (`GIGS_URL`, empty = the module is reported not configured) and its socket timeout in seconds (default `8`) |
 | `LIDARR_URL` / `LIDARR_API_KEY` | missing albums, request queue |
 | `BRIDGE_TOKEN` | shared secret on client POSTs and `/libpreview` (`X-NDLB-Token`) |
 | `ALLOWED_ORIGINS` | browser origins allowed to read answers and POST without the token (the panel) |
@@ -135,6 +137,21 @@ GET: `/status` `/db-status` `/missing` `/importable` `/discover` `/similar` `/si
 `/charts` `/remixes` `/mixes` `/lib-mixes` `/mix-meta` `/mix-job` `/preview` `/movers`
 `/history` `/libpreview` `/artist-image` `/cover` `/mix-engines` `/mix-feeds` `/follow`
 `/track/<job id>`.
+
+Modules and view specs (the bridge code lives in the `bridge/ndlb/` package since the split;
+`bridge/bridge.py` is the entry point that launches it):
+
+- `GET /modules` — the module envelope clients gate their gigs surfaces on: `api_version`,
+  `capabilities` (`modules:v1`, `chart-catalog`, `mix-engines`, `genre-hub`, `views`) and
+  `modules.<id>` rows with `configured`, `available`, `contract`, `prefix`, `capabilities` and the
+  live health probe (`last_probe_ms`, `probe_age_s`, `detail` on failure). The gigs module is
+  reached through the module proxy: `GET/POST/DELETE /gigs/*` (prefix `/gigs/`, contract v1).
+- `GET /chart-catalog` — every chart the bridge serves (`charts[]` `{key, label, kind}`), the
+  picker grouping (`groups[]` `{key, label, items[{key,label}]}`), `default`, `tag_lanes` and
+  `tag_aliases`. Pure data, no upstream call; clients read it instead of keeping a chart list.
+- `GET /views` — the index of the per-page JSON specs the desktop client renders, and
+  `GET /views/<name>` one spec (`charts`, `album`, `artist`, `discover-tag`). `GET /genre-hub?tag=`
+  answers the genre dive's strips, its chart lane and whether the tag is empty.
 
 POST (token guarded): `/sync` `/reap` `/request` `/request-discography` `/request-artist`
 `/escalate` `/mix-fetch` `/track` `/follow` `/mix-feeds`.
