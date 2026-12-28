@@ -155,8 +155,10 @@ one spec (`charts`, `album`, `artist`, `discover`, `discover-tag`): a page descr
 endpoint refs, blocks, slots, formatters and widgets from a closed vocabulary — so the client
 draws it without a hand-written body. A spec may also declare `urlParams` (the Discover page's
 `tab`), page params the client mirrors into the URL query so Back lands on the tab you left.
-`views` is the newest capability in `/modules`; a client that does not see it falls back to its
-own page code.
+`views` is the newest capability in `/modules`. A page whose hand-written twin has been retired
+(`charts`, `album`, `artist`, `discover`) cannot fall back: a client whose bridge does not serve a
+valid spec for it shows a note naming the spec it needs instead of the page (the spec is asked for
+again after 30 s, so a bridge update is picked up without restarting the client).
 
 `/chart-catalog` is the bridge's own chart list: every chart in `CHART_GENRES` with its label
 and kind, the default chart key, and the `tag_aliases` map `/genre-hub` resolves a tag with. It

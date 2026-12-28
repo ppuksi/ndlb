@@ -74,6 +74,12 @@ That is what makes a new lane cheap.
   `GET <upstream><health.path>` (budget `budget_ms`, cached `cache_s`); the upstream's own health
   payload is never forwarded.
 - **CORS**: an allowed origin gets `Access-Control-Allow-Methods` from the row's `auth` verbs.
+- **Views and widgets**: a `/views/<name>` spec names blocks and widgets from a closed
+  vocabulary; the bridge validator (`ndlb.domain.views.validate`) checks block kinds, endpoints,
+  row kinds, formatters, `when` conditions, `urlParams` and that every referenced widget is in
+  `WIDGETS`. The per-widget PROP list is the client's (`kit/specRegistry.tsx` `SPEC_WIDGETS`), so
+  a prop added to a bridge spec that the client's widget does not declare is refused by the
+  client, not here — keep the two lists in step when adding a prop.
 - **Conformance tests**: `tests/test_modules_conformance.py` ships in this repo and spins a fake
   upstream and checks the
   envelope shape, probe caching, unconfigured module, verbatim forwarding, the POST/DELETE token
