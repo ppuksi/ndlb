@@ -145,6 +145,11 @@ configured and reachable, its prefix, contract version and capabilities, plus th
 `capabilities` list (`modules:v1`, `chart-catalog`, `mix-engines`, `genre-hub`, `views`) a client
 can feature-detect from. It answers liveness only, never an upstream payload.
 
+Adding a lane is one row in `bridge/ndlb/registry.py` plus its two `ndlb.config` constants — the
+router, the passthrough proxy, `/modules` and the CORS methods all read the row. The fields, what
+the bridge does for you (any path under the prefix, any query, raw bytes back, status pass-through)
+and the v1 limits are in `docs/MODULES.md`.
+
 `/views` is the index of the per-page JSON specs the desktop client renders, and `/views/<name>`
 one spec (`charts`, `album`, `artist`, `discover-tag`): a page described as data — endpoint refs,
 blocks, slots, formatters and widgets from a closed vocabulary — so the client draws it without a
