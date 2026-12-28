@@ -104,7 +104,7 @@ Necessary:
 | variable | what |
 |---|---|
 | `NAVIDROME_URL` / `NAVIDROME_USER` / `NAVIDROME_PASS` | library |
-| `NAVIDROME_PREVIEW_USER` / `NAVIDROME_PREVIEW_PASS` | optional: a separate (non-admin) Navidrome account for `/libpreview` stream links, so a leaked preview URL is not the bridge's own user; set both or neither (a half-set pair answers 500 loudly), both empty = use `NAVIDROME_USER`/`NAVIDROME_PASS` |
+| `NAVIDROME_PREVIEW_USER` / `NAVIDROME_PREVIEW_PASS` | optional: a separate (non-admin) Navidrome account for `/libpreview` stream links, so a leaked preview URL is not the bridge's own user; set both or neither (a half-set pair is refused: the client sees a 502 `upstream lookup failed` and the reason is in the bridge log), both empty = use `NAVIDROME_USER`/`NAVIDROME_PASS` |
 | `NAVIDROME_PUBLIC_URL` | optional: the Navidrome URL clients use for the `/libpreview` stream link (set it when the bridge talks to Navidrome on loopback but clients reach it on the LAN; defaults to `NAVIDROME_URL`) |
 | `LIDARR_URL` / `LIDARR_API_KEY` | missing albums, request queue |
 | `BRIDGE_TOKEN` | shared secret on client POSTs and `/libpreview` (`X-NDLB-Token`) |
