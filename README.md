@@ -79,7 +79,8 @@ Needs a Navidrome with a user, a Lidarr with an API key, Docker with Compose (v2
    to `127.0.0.1`, which only this machine can reach.
 3. `docker compose up -d --build`
 4. `curl -s localhost:8687/status` (a JSON status; `"healthy": true` once the first Navidrome
-   sync has run)
+   sync has run). Open `http://host:8687/admin` in a browser for the module page: what is
+   installed, what answers, and the settings of each module (saved with the bridge token).
 5. Client: install one of the two clients, then Settings -> ndlb -> Bridge URL
    (`http://host:8687`) and the same `BRIDGE_TOKEN`.
    - [tempus-ndlb](https://github.com/ppuksi/tempus-ndlb) (Android): an APK is attached to
