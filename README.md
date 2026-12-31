@@ -27,7 +27,7 @@ constants (`docs/MODULES.md`), and it shows up on the bridge's own module page.
 
 ## The module page
 
-`GET /admin` on the bridge is a small self-contained page that shows the whole module map:
+`GET /admin` (also `/admin/`) on the bridge is a small self-contained page that shows the whole module map:
 installed modules in white, not-installed ones in grey, and for the selected module its
 description, live status and its settings (save with the bridge token). `GET /admin/state` is
 the same data as JSON, `POST /admin/settings` saves one module's settings into
