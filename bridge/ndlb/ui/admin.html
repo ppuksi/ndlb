@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ndlb bridge — modules</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #ffffff; --line: #e2e5ea; --text: #1b1f24; --muted: #6b7280;
+    --ok: #16a34a; --warn: #d97706; --off: #9aa1ab; --accent: #2f6fed; --gray-bg: #eceef1;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+         background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; gap: 16px; padding: 14px 20px; background: var(--card);
+           border-bottom: 1px solid var(--line); }
+  .brand { font-size: 16px; font-weight: 600; }
+  .brand small { font-weight: 400; color: var(--muted); margin-left: 6px; }
+  .spacer { flex: 1; }
+  header input { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; width: 220px; }
+  button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line);
+           background: var(--card); cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.ghost { border-color: transparent; color: var(--muted); }
+  button:hover { filter: brightness(0.98); }
+  main { display: grid; grid-template-columns: 320px 1fr; gap: 16px; padding: 16px 20px; align-items: start; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  .list-title { font-size: 12px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted);
+                margin: 0 0 8px 2px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px;
+          margin-bottom: 10px; cursor: pointer; display: flex; gap: 10px; align-items: center; }
+  .card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .card.off { background: var(--gray-bg); color: var(--muted); }
+  .card.off .name { color: var(--muted); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--off); }
+  .dot.on { background: var(--ok); }
+  .dot.warn { background: var(--warn); }
+  .name { font-weight: 600; }
+  .sub { font-size: 12px; color: var(--muted); }
+  .badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line);
+           color: var(--muted); }
+  .detail { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; }
+  h2 { margin: 0 0 4px; font-size: 18px; }
+  .pill { display: inline-block; font-size: 12px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); }
+  .pill.ok { color: var(--ok); border-color: #b8e3c6; background: #f2fbf5; }
+  .pill.warn { color: var(--warn); border-color: #f0d7a8; background: #fffaf0; }
+  .pill.off { color: var(--muted); background: var(--gray-bg); }
+  .desc { color: #333a42; margin: 10px 0 14px; max-width: 70ch; }
+  .kv { display: grid; grid-template-columns: 130px 1fr; gap: 4px 12px; font-size: 13px; margin-bottom: 16px; }
+  .kv .k { color: var(--muted); }
+  form fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px 4px; margin: 0 0 14px; }
+  legend { font-size: 12px; color: var(--muted); padding: 0 6px; }
+  .field { display: grid; grid-template-columns: 200px 1fr; gap: 6px 12px; align-items: center;
+           padding: 6px 0; border-bottom: 1px dashed var(--line); }
+  .field:last-child { border-bottom: 0; }
+  .field label { font-weight: 500; }
+  .field .env { display: block; font-size: 11px; color: var(--muted); font-family: ui-monospace, Menlo, monospace; }
+  .field input[type=text], .field input[type=number], .field input[type=password] { width: 100%; padding: 6px 8px;
+           border: 1px solid var(--line); border-radius: 6px; font-size: 13px; }
+  .help { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .actions { display: flex; gap: 8px; align-items: center; }
+  .toast { margin-left: 10px; font-size: 13px; color: var(--ok); }
+  .toast.err { color: #b42318; }
+  .empty { color: var(--muted); padding: 40px 10px; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">ndlb bridge <small>modules</small></div>
+  <div class="spacer"></div>
+  <input id="token" type="password" placeholder="bridge token (to save settings)" autocomplete="off">
+  <button id="reload">Reload</button>
+</header>
+<main>
+  <nav>
+    <div class="list-title" id="listtitle">Modules</div>
+    <div id="list"></div>
+  </nav>
+  <section id="detail" class="detail"><div class="empty">Loading…</div></section>
+</main>
+<script>
+(function () {
+  var state = null, selected = null, tokenEl = document.getElementById('token');
+  tokenEl.value = localStorage.getItem('ndlb_admin_token') || '';
+  tokenEl.addEventListener('change', function () { localStorage.setItem('ndlb_admin_token', tokenEl.value); });
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function statusOf(m) {
+    if (!m.installed) return { cls: 'dot', pill: 'off', word: 'Not installed' };
+    if (m.available) return { cls: 'dot on', pill: 'ok', word: 'Available' };
+    return { cls: 'dot warn', pill: 'warn', word: 'Not answering' + (m.detail ? ' (' + m.detail + ')' : '') };
+  }
+
+  function renderList() {
+    var list = document.getElementById('list');
+    list.innerHTML = '';
+    document.getElementById('listtitle').textContent = 'Modules · ' + state.installed + ' installed of ' + state.count;
+    state.modules.forEach(function (m) {
+      var s = statusOf(m);
+      var card = el('div', 'card' + (m.installed ? '' : ' off') + (m.id === selected ? ' selected' : ''));
+      card.appendChild(el('span', s.cls));
+      var box = el('div');
+      box.appendChild(el('div', 'name', m.name));
+      box.appendChild(el('div', 'sub', m.proxied ? 'proxied at ' + m.prefix : 'backend service'));
+      card.appendChild(box);
+      var sp = el('div'); sp.style.flex = '1'; card.appendChild(sp);
+      card.appendChild(el('span', 'badge', m.installed ? (m.available ? 'installed' : 'installed · down') : 'not installed'));
+      card.addEventListener('click', function () { selected = m.id; renderList(); renderDetail(); });
+      list.appendChild(card);
+    });
+  }
+
+  function field(k, v) {
+    var row = el('div', 'kv');
+    row.appendChild(el('div', 'k', k));
+    row.appendChild(el('div', '', v === '' || v === null || v === undefined ? '—' : String(v)));
+    return row;
+  }
+
+  function renderDetail() {
+    var host = document.getElementById('detail');
+    var m = state.modules.filter(function (x) { return x.id === selected; })[0];
+    host.innerHTML = '';
+    if (!m) { host.appendChild(el('div', 'empty', 'Select a module on the left.')); return; }
+
+    var s = statusOf(m);
+    var head = el('div');
+    head.appendChild(el('h2', '', m.name));
+    var pill = el('span', 'pill ' + s.pill, s.word);
+    head.appendChild(pill);
+    if (m.installed && m.available && m.probeMs) {
+      head.appendChild(el('span', 'sub', ' · ' + m.probeMs + ' ms'));
+    }
+    host.appendChild(head);
+    host.appendChild(el('div', 'desc', m.description));
+
+    var kv = el('div', 'kv');
+    [['Status', s.word + (m.detail && s.word.indexOf(m.detail) < 0 ? ' — ' + m.detail : '')],
+     ['Type', m.proxied ? 'module · proxied under ' + m.prefix : 'backend service · called by the bridge'],
+     ['Contract', m.contract ? 'v' + m.contract : ''],
+     ['Capabilities', (m.capabilities || []).join(', ')]].forEach(function (p) {
+      kv.appendChild(el('div', 'k', p[0]));
+      kv.appendChild(el('div', '', p[1] || '—'));
+    });
+    host.appendChild(kv);
+
+    var form = el('form');
+    var fs = el('fieldset');
+    fs.appendChild(el('legend', '', 'Settings'));
+    var inputs = {};
+    (m.settings || []).forEach(function (f) {
+      var row = el('div', 'field');
+      var lab = el('label', '', f.label);
+      lab.appendChild(el('span', 'env', f.env + (f.stored ? ' · saved here' : ' · from env')));
+      row.appendChild(lab);
+      var right = el('div');
+      var inp = el('input');
+      if (f.kind === 'bool') {
+        inp.type = 'checkbox';
+        inp.checked = f.value === '1' || f.value === 'true' || f.value === 'yes';
+      } else {
+        inp.type = f.kind === 'secret' ? 'password' : 'text';
+        inp.value = f.value === undefined || f.value === null ? '' : f.value;
+        if (f.placeholder) inp.placeholder = f.placeholder;
+      }
+      inputs[f.env] = { el: inp, spec: f };
+      right.appendChild(inp);
+      if (f.help) right.appendChild(el('div', 'help', f.help));
+      row.appendChild(right);
+      fs.appendChild(row);
+    });
+    form.appendChild(fs);
+
+    var actions = el('div', 'actions');
+    var save = el('button', 'primary', 'Save settings'); save.type = 'button';
+    actions.appendChild(save);
+    var toggle = el('button', '', m.installed ? 'Remove module' : 'Install module'); toggle.type = 'button';
+    actions.appendChild(toggle);
+    var toast = el('span', 'toast', '');
+    actions.appendChild(toast);
+    form.appendChild(actions);
+    host.appendChild(form);
+
+    function values(onlyUrl) {
+      var out = {};
+      Object.keys(inputs).forEach(function (env) {
+        var i = inputs[env].el, kind = inputs[env].spec.kind;
+        if (onlyUrl && !/URL$/.test(env)) return;
+        if (kind === 'bool') out[env] = i.checked ? '1' : '0';
+        else if (kind === 'secret' && inputs[env].spec.stored && i.value === inputs[env].spec.value) return;
+        else out[env] = i.value.trim();
+      });
+      return out;
+    }
+
+    function post(payload, done) {
+      var headers = { 'Content-Type': 'application/json' };
+      if (tokenEl.value.trim()) headers['X-NDLB-Token'] = tokenEl.value.trim();
+      fetch('/admin/settings', { method: 'POST', headers: headers, body: JSON.stringify(payload) })
+        .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, body: j }; }); })
+        .then(function (res) {
+          if (!res.ok) { toast.className = 'toast err'; toast.textContent = 'Error: ' + (res.body.error || res.body.detail || 'refused'); return; }
+          toast.className = 'toast'; toast.textContent = 'Saved.';
+          fetch('/admin/state').then(function (r) { return r.json(); }).then(function (s) {
+            state = s; renderList(); selected = payload.module; renderDetail();
+          });
+        })
+        .catch(function (e) { toast.className = 'toast err'; toast.textContent = 'Failed: ' + e; });
+    }
+
+    save.addEventListener('click', function () { post({ module: m.id, values: values(false) }); });
+    toggle.addEventListener('click', function () {
+      var v = values(true);
+      Object.keys(v).forEach(function (k) { v[k] = ''; });
+      post({ module: m.id, values: v });
+    });
+  }
+
+  function load() {
+    fetch('/admin/state').then(function (r) { return r.json(); }).then(function (s) {
+      state = s;
+      if (!selected && s.modules.length) selected = s.modules[0].id;
+      renderList(); renderDetail();
+    }).catch(function (e) {
+      document.getElementById('detail').innerHTML = '';
+      document.getElementById('detail').appendChild(el('div', 'empty', 'Cannot reach /admin/state: ' + e));
+    });
+  }
+  document.getElementById('reload').addEventListener('click', load);
+  load();
+})();
+</script>
+</body>
+</html>

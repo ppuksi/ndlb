@@ -37,8 +37,66 @@ MODULES: dict[str, dict] = {
         "health": {"path": "/health", "budget_ms": 2000, "cache_s": 30},
         "capabilities": ["events:read", "locations:write"],
         "contract": 1,
+        "name": "Gigs & Festivals",
+        "group": "music",
+        "description": ("Concerts, club nights and festivals around a location the listener picks: "
+                        "a list and a calendar view, ticket prices, the library match (owned / "
+                        "adjacent artists) and one tap to the ticket page. Runs as its own service "
+                        "behind the bridge at /gigs/*."),
+        "settings": [
+            {"env": "GIGS_URL", "label": "Service URL", "kind": "url", "required": True,
+             "placeholder": "http://gigs:8692",
+             "help": "Base URL of the gigs service. Empty = the module is off and /gigs/* answers 404."},
+            {"env": "GIGS_TIMEOUT", "label": "Timeout (seconds)", "kind": "number", "default": "8",
+             "help": "How long the bridge waits for one answer from the gigs service."},
+        ],
     },
 }
+
+# Backend modules: services the bridge calls itself instead of proxying a prefix. They are listed
+# next to the proxied lanes on the admin page (same settings shape) but have no /prefix route.
+SERVICES: dict[str, dict] = {
+    "musicdb": {
+        "id": "musicdb",
+        "prefix": "",
+        "upstream": "MUSICDB_URL",
+        "timeout": "MUSICDB_TIMEOUT",
+        "timeout_default": 1.5,
+        "health": {"path": "/health", "budget_ms": 2000, "cache_s": 30},
+        "name": "musicdb",
+        "group": "library",
+        "description": ("Cache for artists, discography, charts, mixes and remixes with a background "
+                        "refresh, so discovery reads are instant and do not hammer MusicBrainz, "
+                        "Deezer or the charts every time. The bridge falls back to live lookups "
+                        "when it is off."),
+        "settings": [
+            {"env": "MUSICDB_URL", "label": "Service URL", "kind": "url", "required": True,
+             "placeholder": "http://musicdb:8691",
+             "help": "Base URL of the musicdb cache. Empty = the cache is off."},
+            {"env": "MUSICDB_ENABLED", "label": "Enabled", "kind": "bool", "default": "1",
+             "help": "Kill switch: 0 turns every route back to live lookups."},
+            {"env": "MUSICDB_TIMEOUT", "label": "Timeout (seconds)", "kind": "number", "default": "1.5",
+             "help": "How long one cache lookup may take before the route falls back to live."},
+            {"env": "MUSICDB_TOKEN", "label": "Token", "kind": "secret", "help":
+             "Shared token for the cache's write routes (empty when the cache runs open on a LAN)."},
+            {"env": "MUSICDB_FEED_EVERY", "label": "Feed every (seconds)", "kind": "number",
+             "default": "86400", "help": "How often the bridge pushes a library feed to the cache."},
+        ],
+    },
+}
+
+
+def catalog() -> list[dict]:
+    """Every module a row knows: the proxied lanes first, then the backend services."""
+    out = []
+    for row in list(MODULES.values()) + list(SERVICES.values()):
+        out.append({"id": row["id"], "proxied": row["id"] in MODULES, **row})
+    return out
+
+
+def module_row(module_id: str):
+    """One catalog row by id (proxied lane or backend service), or None."""
+    return MODULES.get(module_id) or SERVICES.get(module_id)
 
 
 def row_for(path: str):

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hmac
+import json
 import urllib.error
 import urllib.parse
 import urllib.request
 
 from ndlb.config import ALLOWED_ORIGINS, BRIDGE_TOKEN, FETCH_ERRORS, log
 from ndlb.domain.mixes import user_mix_feeds_update
+from ndlb.domain.admin import save_module_settings
 from ndlb.domain.requests import STATE, escalate_requests, import_artist_for, reap_stalled, request_album, request_artist_by_mbid, request_discography, sync
 from ndlb.domain.shows import user_shows_update
 from ndlb.parsers.misc import _is_mbid
@@ -235,6 +237,35 @@ class WriteRoutes:
             payload = _stamp_landed_song_id(payload)
         self._respond(payload, status)
 
+    def _admin_settings(self) -> None:
+        """POST /admin/settings {module, values} — save one module's settings (token guarded).
+
+        Only the env names the module's registry row declares are accepted; an empty value clears
+        the override and the env constant applies again. The answer is the module's fresh state.
+        """
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(min(length, 65536)) if length else b"{}"
+        try:
+            body = json.loads(raw.decode("utf-8", "replace") or "{}")
+        except Exception:  # noqa: BLE001
+            self._respond({"error": "bad json"}, 400)
+            return
+        module_id = str(body.get("module") or "").strip()
+        values = body.get("values") or {}
+        if not module_id or not isinstance(values, dict):
+            self._respond({"error": "missing module or values"}, 400)
+            return
+        try:
+            out = save_module_settings(module_id, {str(k): (None if v is None else str(v))
+                                                   for k, v in values.items()})
+        except KeyError:
+            self._respond({"error": "unknown module", "module": module_id}, 404)
+            return
+        except ValueError as exc:
+            self._respond({"error": "invalid settings", "detail": str(exc)}, 400)
+            return
+        self._respond(out)
+
     def _write_allowed(self, verb: str) -> bool:
         """The one write gate for every state-changing verb (plan 1A: shared by POST and DELETE).
 
@@ -278,6 +309,8 @@ class WriteRoutes:
             self._follow()
         elif path == "/mix-feeds":
             self._mix_feeds()
+        elif path == "/admin/settings":
+            self._admin_settings()
         elif registry_row_for(path):
             self._module_proxy("POST", path)
         else:

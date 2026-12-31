@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import time
 import urllib.error
@@ -9,6 +10,7 @@ import urllib.parse
 import urllib.request
 
 from ndlb.config import ALLOWED_ORIGINS, BridgeError, FETCH_ERRORS, NAVIDROME_PUBLIC_URL, NAVIDROME_URL, PANEL_PATH, PUBLIC_SCRIPT_URL, log
+from ndlb.domain.admin import admin_state
 from ndlb.domain.artist import artist_by_library_id, artist_image_url, artist_info, artist_search, genre, release_group_info, top_songs
 from ndlb.domain.charts import _chart_genre_for_tag, _history, _movers, chart_catalog, charts, resolve_tag_lane
 from ndlb.domain.discover import _discover_from_musicdb, discover_for_artist, latest_discoveries, similar_songs
@@ -456,6 +458,25 @@ class ReadRoutes:
         except Exception as exc:  # noqa: BLE001
             log.exception("unexpected failure serving /movers")
             self._fail_upstream("upstream lookup failed", exc)
+
+    def _admin_page(self) -> None:
+        """GET /admin — the module manager page (one self-contained HTML file, no build step)."""
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui", "admin.html")
+        try:
+            with open(path, "rb") as fh:
+                body = fh.read()
+        except OSError as exc:
+            self._respond({"error": f"admin page unavailable: {exc}"}, 404)
+            return
+        self._send(body, "text/html; charset=utf-8")
+
+    def _admin_state(self) -> None:
+        """GET /admin/state — every module with its live status and its settings (secrets masked)."""
+        try:
+            self._respond(admin_state())
+        except Exception:  # noqa: BLE001
+            log.exception("unexpected failure serving /admin/state")
+            self._respond({"error": "admin state failed"}, 500)
 
     def _panel(self) -> None:
         try:
@@ -908,6 +929,10 @@ class ReadRoutes:
             self._userscript()
         elif path.startswith("/track/"):
             self._track_get(path)
+        elif path in ("/admin", "/admin/"):
+            self._admin_page()
+        elif path == "/admin/state":
+            self._admin_state()
         elif path == "/modules":
             self._modules()
         elif path == "/views":

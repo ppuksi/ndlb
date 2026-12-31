@@ -16,6 +16,7 @@ import time
 
 from ndlb.registry import API_VERSION, CAPABILITIES, MODULES
 from ndlb.upstream import proxy as upstream_proxy
+from ndlb import settings
 import ndlb.config as config
 
 
@@ -36,11 +37,13 @@ class ProxyError(Exception):
 
 def _upstream_base(row: dict) -> str:
     # the row names the config constant; read it at call time so a test can retarget the module
-    return (getattr(config, row["upstream"], "") or "").rstrip("/")
+    # and the admin page's saved value (ndlb.settings, state/modules.json) wins over the env
+    return (settings.setting(row["upstream"], "") or "").rstrip("/")
 
 
 def _timeout(row: dict) -> float:
-    return float(getattr(config, row["timeout"], None) or row["timeout_default"])
+    val = settings.setting_float(row["timeout"], row["timeout_default"])
+    return val if val > 0 else float(row["timeout_default"])
 
 
 def configured(row: dict) -> bool:

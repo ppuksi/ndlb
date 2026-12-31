@@ -8,11 +8,25 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from ndlb import settings
 from ndlb.config import FETCH_ERRORS, MUSICDB_ENABLED, MUSICDB_FEED_EVERY, MUSICDB_TIMEOUT, MUSICDB_TOKEN, MUSICDB_URL, log
 from ndlb.parsers.misc import _is_mbid, _remix_plain, norm_title
 from ndlb.upstream.lidarr import lidarr_get
 from ndlb.upstream.musicbrainz import MB_UA
 from ndlb.upstream.navidrome import _navidrome_album_track_ids, _navidrome_artist_track_titles, _navidrome_owned_albums, _owned_artist_index, _owned_plain_ids
+
+
+def _db_on() -> bool:
+    """The cache is on: MUSICDB_ENABLED (admin page value first, then the env constant)."""
+    return settings.setting_bool("MUSICDB_ENABLED", MUSICDB_ENABLED)
+
+
+def _db_base() -> str:
+    return (settings.setting("MUSICDB_URL", MUSICDB_URL) or "").rstrip("/")
+
+
+def _db_timeout() -> float:
+    return settings.setting_float("MUSICDB_TIMEOUT", MUSICDB_TIMEOUT)
 
 
 def _musicdb_headers() -> dict:
@@ -24,11 +38,11 @@ def _musicdb_headers() -> dict:
 
 def _musicdb_get(path: str):
     """GET musicdb; None on any failure or a pending answer -> the caller falls back."""
-    if not MUSICDB_ENABLED:
+    if not _db_on():
         return None
     try:
-        req = urllib.request.Request(MUSICDB_URL + path, headers=_musicdb_headers())
-        with urllib.request.urlopen(req, timeout=MUSICDB_TIMEOUT) as resp:
+        req = urllib.request.Request(_db_base() + path, headers=_musicdb_headers())
+        with urllib.request.urlopen(req, timeout=_db_timeout()) as resp:
             payload = json.loads(resp.read().decode() or "{}")
     except Exception as exc:  # noqa: BLE001 - a dead or slow store must never break a route
         log.debug("musicdb get %s failed: %s", path, exc)
@@ -47,11 +61,11 @@ def _musicdb_get_soft(path: str):
     (name/picture/Deezer albums + pending -> fell through to MusicBrainz). Callers decide
     whether the payload is usable and pass `pending` on so the client keeps polling.
     """
-    if not MUSICDB_ENABLED:
+    if not _db_on():
         return None
     try:
-        req = urllib.request.Request(MUSICDB_URL + path, headers=_musicdb_headers())
-        with urllib.request.urlopen(req, timeout=MUSICDB_TIMEOUT) as resp:
+        req = urllib.request.Request(_db_base() + path, headers=_musicdb_headers())
+        with urllib.request.urlopen(req, timeout=_db_timeout()) as resp:
             payload = json.loads(resp.read().decode() or "{}")
     except Exception as exc:  # noqa: BLE001 - a dead or slow store must never break a route
         log.debug("musicdb soft get %s failed: %s", path, exc)
@@ -72,13 +86,13 @@ def _musicdb_artist_usable(md: dict) -> bool:
 
 def _musicdb_post(path: str, body: dict) -> None:
     """Fire-and-forget POST (enqueue / resolve); never raises, short timeout."""
-    if not MUSICDB_ENABLED:
+    if not _db_on():
         return
     try:
         data = json.dumps(body).encode()
         headers = {**_musicdb_headers(), "Content-Type": "application/json"}
-        req = urllib.request.Request(MUSICDB_URL + path, data=data, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=MUSICDB_TIMEOUT) as resp:
+        req = urllib.request.Request(_db_base() + path, data=data, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=_db_timeout()) as resp:
             resp.read()
     except Exception as exc:  # noqa: BLE001
         log.debug("musicdb post %s failed: %s", path, exc)
@@ -93,7 +107,7 @@ _MUSICDB_LIDARR_FEED_AT = [0.0]
 
 def _musicdb_warm(names, priority: int = 1) -> None:
     """Queue chart artist NAMES for musicdb to resolve + enrich (musicdb 'warm' job)."""
-    if not MUSICDB_ENABLED or not names:
+    if not _db_on() or not names:
         return
     clean = list(dict.fromkeys(str(n).strip() for n in names if str(n).strip()))
     for i in range(0, len(clean), 200):
@@ -102,7 +116,7 @@ def _musicdb_warm(names, priority: int = 1) -> None:
 
 def _musicdb_feed_lidarr(force: bool = False) -> int:
     """Once a day: queue every Lidarr artist's mbid for musicdb enrich (low priority)."""
-    if not MUSICDB_ENABLED:
+    if not _db_on():
         return 0
     now = time.time()
     if not force and now - _MUSICDB_LIDARR_FEED_AT[0] < MUSICDB_FEED_EVERY:
@@ -124,7 +138,7 @@ def _musicdb_feed_lidarr(force: bool = False) -> int:
 
 def _musicdb_artist_info(mbid: str, refresh: bool = False):
     """musicdb-first /artist?mbid=; live ownership flags merged; None -> legacy path."""
-    if not MUSICDB_ENABLED:
+    if not _db_on():
         return None
     if refresh:
         _musicdb_enqueue("artist", mbid, 9)
@@ -175,7 +189,7 @@ def _musicdb_artist_info(mbid: str, refresh: bool = False):
 
 def _musicdb_top_songs(mbid: str, name: str, limit: int, refresh: bool = False):
     """musicdb-first /top-songs; owned/songId live, preview minted per play by /preview."""
-    if not MUSICDB_ENABLED:
+    if not _db_on():
         return None
     key = mbid or f"name:{name.lower()}"
     if refresh:
@@ -212,7 +226,7 @@ def _musicdb_top_songs(mbid: str, name: str, limit: int, refresh: bool = False):
 
 def _musicdb_genre(tag: str, limit: int, refresh: bool = False):
     """musicdb-first /genre; ownership recomputed from the live owned-artist index."""
-    if not MUSICDB_ENABLED:
+    if not _db_on():
         return None
     if refresh:
         _musicdb_enqueue("tag", tag, 9)
@@ -242,7 +256,7 @@ def _musicdb_genre(tag: str, limit: int, refresh: bool = False):
 
 def _musicdb_remixes(title: str, artist: str, limit: int, force: bool = False):
     """musicdb-first /remixes (merged MB/iTunes/Deezer/mixlane rows already stored)."""
-    if not MUSICDB_ENABLED:
+    if not _db_on():
         return None
     key = f"{title} || {artist}"
     if force:
@@ -257,7 +271,7 @@ def _musicdb_remixes(title: str, artist: str, limit: int, force: bool = False):
 
 
 def _musicdb_library_mixes(artist: str, limit: int, force: bool = False):
-    if not MUSICDB_ENABLED:
+    if not _db_on():
         return None
     if force:
         _musicdb_enqueue("mixes", artist, 9)
@@ -278,7 +292,7 @@ def _musicdb_library_mixes(artist: str, limit: int, force: bool = False):
 
 def _musicdb_mixes(q: str, limit: int, src: str, force: bool = False):
     """musicdb-first mixlane search (youtube only; mixcloud keeps its own code)."""
-    if not MUSICDB_ENABLED or src != "youtube":
+    if not _db_on() or src != "youtube":
         return None
     if force:
         _musicdb_enqueue("mixes", q, 9)
@@ -304,7 +318,7 @@ def _musicdb_mixes(q: str, limit: int, src: str, force: bool = False):
 
 
 def _musicdb_artist_search(q: str, limit: int):
-    if not MUSICDB_ENABLED:
+    if not _db_on():
         return None
     query = urllib.parse.urlencode({"q": q, "limit": "10"})
     md = _musicdb_get_soft("/artist/search?" + query)
@@ -321,7 +335,7 @@ def _musicdb_artist_search(q: str, limit: int):
 
 def _musicdb_artist_image(mbid: str):
     """musicdb-first artist picture URL; None -> legacy Deezer lookup."""
-    if not MUSICDB_ENABLED:
+    if not _db_on():
         return None
     q = urllib.parse.urlencode({"mbid": mbid})
     md = _musicdb_get("/artist-image?" + q)
@@ -333,7 +347,7 @@ def _musicdb_artist_image(mbid: str):
 
 def _musicdb_release_group(rg_mbid: str, refresh: bool = False):
     """musicdb-first /release-group; live ownership + per-track owned flags merged here."""
-    if not MUSICDB_ENABLED:
+    if not _db_on():
         return None
     if refresh:
         _musicdb_enqueue("album", rg_mbid, 9)
@@ -381,11 +395,11 @@ def _musicdb_release_group(rg_mbid: str, refresh: bool = False):
 # Unlike _musicdb_get, this keeps the `pending` answer so the caller can decide between
 # "answer 200 with pending" (rails the UI hides) and "fall back to ListenBrainz" (/discover).
 def _musicdb_discovery_get(path: str, timeout: float | None = None):
-    if not MUSICDB_ENABLED:
+    if not _db_on():
         return None
     try:
-        req = urllib.request.Request(MUSICDB_URL + path, headers=_musicdb_headers())
-        with urllib.request.urlopen(req, timeout=timeout or MUSICDB_TIMEOUT) as resp:
+        req = urllib.request.Request(_db_base() + path, headers=_musicdb_headers())
+        with urllib.request.urlopen(req, timeout=timeout or _db_timeout()) as resp:
             payload = json.loads(resp.read().decode() or "{}")
     except Exception as exc:  # noqa: BLE001 - a dead store must never break a route
         log.debug("musicdb discovery get %s failed: %s", path, exc)
