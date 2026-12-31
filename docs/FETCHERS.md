@@ -73,6 +73,129 @@ function.
   once or twice a day, a sitemap pass spread across a day), and let `next_in` ask for an early
   return only while there is still work queued.
 
+## Skeleton: an event source in gigs
+
+Every name used below already exists in `gigs_server.py`; only the selectors and the URL are the
+site's own. Four pieces, in file order. (Both skeletons in this document were run against a saved
+sample page and a scratch database before this doc landed, so the names and signatures are the
+real ones.)
+
+```python
+# 1. settings — top of the file, next to the other sources. Empty = the source stays idle.
+MYSRC_URL = os.environ.get("GIGS_MYSRC_URL", "").strip()
+MYSRC_INTERVAL = 12 * 3600
+
+
+# 2. parser — pure: text in, rows out. No network, no db, no clock.
+def parse_mysrc_page(text):
+    out = []
+    for m in re.finditer(r'<article[^>]*data-id="([^"]+)"[^>]*>(.*?)</article>', text, re.S):
+        src_id, block = m.group(1), m.group(2)
+        title = re.search(r"<h2>([^<]+)</h2>", block).group(1).strip()
+        start = _local_ts(re.search(r'<time datetime="([^"]+)"', block).group(1))
+        venue = re.search(r'<span class="venue">([^<]+)</span>', block)
+        out.append({
+            "id": "mysrc:" + src_id,
+            "title": title,
+            "kind": "concert",                      # concert | club | festival
+            "start_ts": int(start),
+            "venue_name": venue.group(1).strip() if venue else None,
+            "city": "Helsinki", "country": "FI",
+            "event_url": "https://example.org/e/" + src_id,
+            "ticket_url": "https://example.org/e/" + src_id,
+            "ticket_vendor": "MySource",
+            "price_min": None, "price_max": None, "currency": None,
+            "genres": "[]",
+            # the dedupe key: the same event found by another source merges into one row
+            "fingerprint": "%s|%s|%s" % (
+                norm_title(title),
+                time.strftime("%Y-%m-%d", time.gmtime(int(start))),
+                name_norm("Helsinki")),
+        })
+    return out
+
+
+# 3. job — fetch, store through the shared helpers, report health.
+def job_gigs_mysrc():
+    if not MYSRC_URL:
+        return {"next_in": None}                    # idle: no env, nothing to do
+    ts = int(time.time())
+    conn = db()
+    try:
+        recs = parse_mysrc_page(http_get_text(MYSRC_URL))
+        if not recs:
+            raise RuntimeError("mysrc: parser found 0 events (page layout changed?)")
+        n = 0
+        for rec in recs:
+            if rec["start_ts"] < ts - 3600 or rec["start_ts"] > ts + FUTURE_DAYS * 86400:
+                continue                            # outside the window we keep
+            vid = None
+            if rec.get("venue_name"):
+                vid = "mysrc:venue:" + hashlib.md5(
+                    ("%s|%s" % (rec["venue_name"], rec["city"])).lower().encode()).hexdigest()[:16]
+                upsert_venue(conn, vid, rec["venue_name"], rec["city"], rec["country"],
+                             None, None, None, "mysrc", rec["id"], ts)
+            eid = upsert_event(conn, dict(rec, venue_id=vid), [], ts)   # [] or [(name, mbid), ...]
+            source_row(conn, eid, "mysrc", rec["id"], rec.get("event_url"), ts)
+            n += 1
+        prune_past(conn)
+        conn.commit()
+        mark_source("mysrc", ok=True, fetched=n)
+        return {"events": n}
+    except Exception as exc:                        # one source failing never takes the module down
+        conn.rollback()
+        mark_source("mysrc", err="%s: %s" % (type(exc).__name__, exc))
+        return {"next_in": None}
+    finally:
+        conn.close()
+
+
+# 4. schedule — the worker finds it here: (interval s, first delay s, function)
+JOB_DEFS["gigs_mysrc"] = (MYSRC_INTERVAL, 70, job_gigs_mysrc)
+```
+
+Restart the service: `GET /gigs/status` lists `mysrc` with its health row, `GET /gigs/events`
+serves the events, and the line-up goes through the same library match as every other source.
+
+## Skeleton: a chart source in musicdb
+
+Three pieces — the worker does the scheduling itself, because it walks `CHART_SOURCES`:
+
+```python
+# 1. source declaration (next to hardstyle.com / hdrr.info)
+CHART_SOURCES["mysite"] = {"top100": "https://example.org/charts/top-100"}
+
+
+# 2. parser — pure: page text in, one dict per rank out
+def parse_mysite_chart(text):
+    rows = []
+    for m in re.finditer(r'<tr[^>]*data-rank="(\d+)"[^>]*>(.*?)</tr>', text, re.S):
+        block = m.group(2)
+        rows.append({
+            "rank": int(m.group(1)),
+            "track_id": re.search(r'data-track="([^"]+)"', block).group(1),
+            "title": re.search(r'class="title"[^>]*>([^<]+)<', block).group(1).strip(),
+            "mix": "",
+            "artist": re.search(r'class="artist"[^>]*>([^<]+)<', block).group(1).strip(),
+            "label": "", "duration": "", "last_week": "", "peak": "", "weeks": 0,
+            "url": "https://example.org" + re.search(r'href="(/track/[^"]+)"', block).group(1),
+            "cover": "",
+        })
+    return rows
+
+
+# 3. picker — which parser goes with which source / URL
+def _chart_parser_for(source, url):
+    if "mysite" in str(source) + str(url):
+        return parse_mysite_chart
+    return parse_hdrr_chart if "hdrr" in str(source) + str(url) else parse_hs_chart
+```
+
+That is the whole change: on the next `CHART_INTERVAL` the worker enqueues `("chart", "mysite")`,
+`job_chart` parses every chart of that source, writes `chart_row` plus the day's `chart_history`
+snapshot (rank movement comes from there), and queues the artist names for warming. A parser that
+returns zero rows raises and the source's health shows the error.
+
 ## Adding one — the short version
 
 **A chart source in musicdb**
@@ -111,4 +234,4 @@ read route that answers from the cache and enqueues on a miss.
   `parse_*` functions, `job_chart` / `job_feed`, `enqueue` / `pick_due` / `run_item`,
   `worker_loop`; tables in `modules/musicdb/schema.sql`.
 - The bridge's optional external fetchers (browserfetch, phonefetch, tracklane, mixlane) are a
-  different thing: those are HTTP services the bridge calls. See `docs/OPTIONAL-FETCHERS.md`.
+  different thing: those are HTTP services the bridge calls. See `docs/fetchers-optional.md`.

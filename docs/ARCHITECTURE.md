@@ -19,7 +19,7 @@ client --(X-NDLB-Token on POST)--> bridge --(loopback / token)--> musicdb
                                       +--> Navidrome (GET /rest/*): what is owned
                                       +--> Lidarr (API v1): missing albums, request queue
                                       +--> MusicBrainz / Deezer / iTunes / Discogs / ListenBrainz
-                                      +--> optional fetch lanes (see OPTIONAL-FETCHERS.md)
+                                      +--> optional fetch lanes (see fetchers-optional.md)
 ```
 
 Reads that depend only on the library (`/missing`, `/latest`, `/recent`) are answered from
@@ -48,7 +48,7 @@ The bridge reads a lot of TTL and pacing knobs; the ones that matter for a new i
 | `DB_ENABLED` | `true` | when false, every read is a live lookup (slow but works) |
 | `KIWIX_ENABLED` `KIWIX_URL` | `false` | local Kiwix Wikipedia mirror for biographies |
 | `SEARXNG_URL` | empty | SearXNG JSON endpoint for the artist lookup fallback |
-| `BROWSERFETCH_URL` `BROWSERFETCH_TOKEN` | empty | optional, your own fetcher (see OPTIONAL-FETCHERS.md) |
+| `BROWSERFETCH_URL` `BROWSERFETCH_TOKEN` | empty | optional, your own fetcher (see fetchers-optional.md) |
 | `TRACKLANE_URL` `TRACKLANE_TOKEN` | empty | optional, single-track fetcher |
 | `MIXLANE_URL` `MIXLANE_TOKEN` | empty | optional, DJ-set fetcher |
 | `MIX_PER_SOURCE` | 4 | mixed-bag default: rows asked per engine (client can override with `perSource`) |

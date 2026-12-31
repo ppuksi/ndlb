@@ -52,7 +52,7 @@ How each service starts, what to configure and how to reset its state: `docs/SER
   catalogue search
 - **Top Lists**: charts with owned / missing flags. 30 of the 45 chart lanes work out of the
   box (Deezer genre charts and playlists, Spotify via kworb, Hardstyle.com); the Beatport and
-  Traxsource lanes need a page fetcher you run yourself (see `docs/OPTIONAL-FETCHERS.md`)
+  Traxsource lanes need a page fetcher you run yourself (see `docs/fetchers-optional.md`)
 - **DJ Sets**: DJ set search (YouTube, Mixcloud, SoundCloud, podcast/RSS feeds, hearthis.at,
   NTS Radio, house-mixes), weekly shows (follow them, hide the built-in ones), collections,
   mixed bag
@@ -147,7 +147,7 @@ Common extras:
 - `DISCOGS_TOKEN` (or `DISCOGS_KEY` + `DISCOGS_SECRET`): Discogs lookups for missing albums
   and remix rows; without it those keys are skipped (or slower).
 - `OPENANY_API_KEY`: paid fallback gateway for 1001Tracklists tracklists when no phonefetch
-  fetcher is configured (1 credit per tracklist). See `docs/OPTIONAL-FETCHERS.md`.
+  fetcher is configured (1 credit per tracklist). See `docs/fetchers-optional.md`.
 
 ## API
 
@@ -230,7 +230,7 @@ guard on POST. No network and no Navidrome/Lidarr needed.
 
 ## Chart parsers
 
-Parsers are included and fetchers are not (`docs/OPTIONAL-FETCHERS.md`). Lanes that work
+Parsers are included and fetchers are not (`docs/fetchers-optional.md`). Lanes that work
 without a fetcher: the 16 Deezer genre charts (`kind=chart`), the 8 Deezer playlist lanes
 (`kind=playlist`), the 4 Spotify charts read from kworb.net and the 2 Hardstyle.com top-100
 pages (plain HTTP GET inside the bridge). The 15 lanes that need a fetcher (browserfetch):
