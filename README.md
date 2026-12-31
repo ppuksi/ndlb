@@ -130,7 +130,8 @@ Necessary:
 | `BIND_ADDR` | host address the compose ports are published on (default `127.0.0.1`) |
 | `LISTEN_HOST` | bind address inside the process (default `127.0.0.1`, compose sets `0.0.0.0`) |
 
-Everything else: `docs/ARCHITECTURE.md` (pacing, TTLs, optional services).
+Everything else: `docs/ARCHITECTURE.md` (pacing, TTLs, optional services), and
+`docs/FETCHERS.md` if you want to add a source of your own to musicdb or gigs.
 
 Common extras:
 

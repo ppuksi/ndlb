@@ -1,9 +1,10 @@
 # Modules — putting a new lane behind the bridge
 
-A **module** is another service the bridge fronts under one path prefix. Today there is one:
-`gigs` (`/gigs/*` → the gigs service). The bridge treats it as a black box: it stores nothing,
-rewrites nothing, parses no body — it forwards the request verbatim and copies the answer back.
-That is what makes a new lane cheap.
+A **module** is another service the bridge fronts under one path prefix, or calls as a backend
+service. Two exist today: `gigs` (proxied lane, `/gigs/*` → the gigs service) and `musicdb`
+(backend service, called by the bridge's own routes). The bridge treats a proxied module as a
+black box: it stores nothing, rewrites nothing, parses no body — it forwards the request verbatim
+and copies the answer back. That is what makes a new lane cheap.
 
 ## The whole change: one row + two config constants
 
@@ -131,3 +132,19 @@ file (`bridge/ndlb/ui/admin.html`) — no build step, no dependencies.
 Clearing a module's URL (or the "Remove module" button) turns it off: the proxy answers 404
 `module_unconfigured` and `/modules` reports `configured: false`. Setting it again ("Install
 module") turns it back on — no restart, the bridge reads the effective value at call time.
+
+## The module catalog (`MODULE_CATALOG`)
+
+`MODULE_CATALOG` in `bridge/ndlb/registry.py` is the list of modules the project **ships** as
+folders under `modules/` — one entry per folder with `id`, `name`, `group`, `description`,
+`folder` and default `port`, plus `service: true` for a backend service (and `false` for a module
+the bridge proxies under a prefix). It is the descriptive side; `MODULES`/`SERVICES` are the
+wiring (prefix, upstream constant, settings, capabilities).
+
+`catalog()` merges them and marks each row `wired`: a module with a registry row is wired and
+installable from the admin page; a catalog entry with **no** registry row still appears there —
+grey, badge `available`, "available · not wired" — with its description, folder and port, and a
+note saying what to add to enable it. Nothing is invisible just because it is not wired yet.
+
+To wire a catalog module: add the `MODULES` (proxied) or `SERVICES` (backend) row with its
+settings list — the name/description/group come from the catalog entry, so the row stays short.

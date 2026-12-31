@@ -45,6 +45,12 @@ first sync takes a minute or two; `GET /gigs/status` shows per-source health and
 
 Unset source settings leave that source idle.
 
+## Adding your own source
+
+A fetcher here is four small pieces: an env-driven source declaration, a pure parse function, a job
+function that stores through the shared upsert helpers and marks source health, and one row in
+`JOB_DEFS`. The common contract (both modules follow it) is in `docs/FETCHERS.md`.
+
 ## HTTP API (GET unless noted)
 
 - `GET /gigs/events`: filters `from`, `to`, `kind` (`concert,club,festival`), `country` (`FI` or

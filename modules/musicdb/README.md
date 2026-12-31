@@ -30,6 +30,13 @@ is created on boot.
 - **Sources**: MusicBrainz, Deezer, Discogs (optional `DISCOGS_TOKEN`) and the local library
   snapshot the bridge publishes; `bridge_lib.py` is a vendored copy of the bridge's rule helpers.
 
+## Adding your own source
+
+A chart or feed source is three small pieces: an entry in `CHART_SOURCES` / `FEED_SOURCES`, a pure
+parse function, and the parser picker pointing at it — the worker then schedules it by itself. An
+artist-side source is a job kind plus a queue item plus a cache table. The common contract (the
+same in gigs) is in `docs/FETCHERS.md`.
+
 ## HTTP API (GET unless noted)
 
 `/health` · `/stats` · `/artist` · `/artist-image` · `/artists` · `/album` · `/release-group` ·
