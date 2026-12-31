@@ -9,13 +9,30 @@ Bridge and services for a Navidrome + Lidarr library. Clients:
 
 ![Discover page: similar artists, artist cards, top songs, similar songs](docs/demo/discover.gif)
 
-## Services
+## Layout: one bridge, modules beside it
 
-| directory | port | what it does | required |
-|---|---|---|---|
-| `bridge/` | 8687 | HTTP API the clients call | yes |
-| `musicdb/` | 8691 | cache for artists, discography, charts, mixes, remixes; background refresh | recommended |
-| `gigs/` | 8692 | gig and festival calendar | optional |
+The bridge is the only thing you have to run: it is the single access point the clients talk to
+(one URL, one token). Everything else is a **module** under `modules/`, optional and separate
+processes the bridge fronts or calls:
+
+| piece | port | what it does |
+|---|---|---|
+| `bridge/` | 8687 | the core: HTTP API the clients call, module registry, settings, caches |
+| `modules/musicdb/` | 8691 | module · cache for artists, discography, charts, mixes, remixes; background refresh |
+| `modules/gigs/` | 8692 | module · gig and festival calendar (proxied at `/gigs/*`) |
+
+Modules are opt-in: an empty URL for a module means it is off and the bridge keeps working
+without it. Adding the next module is one row in `bridge/ndlb/registry.py` plus two config
+constants (`docs/MODULES.md`), and it shows up on the bridge's own module page.
+
+## The module page
+
+`GET /admin` on the bridge is a small self-contained page that shows the whole module map:
+installed modules in white, not-installed ones in grey, and for the selected module its
+description, live status and its settings (save with the bridge token). `GET /admin/state` is
+the same data as JSON, `POST /admin/settings` saves one module's settings into
+`STATE_DIR/modules.json` (a saved value wins over the env constant; an empty value clears the
+override and the env applies again).
 
 How each service starts, what to configure and how to reset its state: `docs/SERVICES.md`.
 
@@ -120,11 +137,11 @@ Common extras:
 - `MUSICDB_ENABLED=false`: no cache, every read is a live lookup. Slower.
 - `KIWIX_URL`: local Kiwix Wikipedia mirror for artist bios; without it the public Wikipedia API
   is used.
-- `GIGS_*`: gigs service config, see `docs/SERVICES.md` and `gigs/README.md`. The bridge proxy
+- `GIGS_*`: gigs service config, see `docs/SERVICES.md` and `modules/gigs/README.md`. The bridge proxy
   needs `GIGS_URL` (base URL of the gigs service; empty = the module is not configured) and
   `GIGS_TIMEOUT` (seconds, default 8); it then forwards `/gigs/*` verbatim and lists the module in
   `/modules`.
-- `musicdb`: runs with the bridge in the compose file; env and API in `musicdb/README.md`,
+- `musicdb`: runs with the bridge in the compose file; env and API in `modules/musicdb/README.md`,
   compose notes in `docs/SERVICES.md`.
 - `DISCOGS_TOKEN` (or `DISCOGS_KEY` + `DISCOGS_SECRET`): Discogs lookups for missing albums
   and remix rows; without it those keys are skipped (or slower).
@@ -138,7 +155,7 @@ GET: `/status` `/db-status` `/missing` `/importable` `/discover` `/similar` `/si
 `/recent` `/shows` `/adjacent-artists` `/tracklist` `/search` `/genre` `/search-tracks`
 `/charts` `/remixes` `/mixes` `/lib-mixes` `/mix-meta` `/mix-job` `/preview` `/movers`
 `/history` `/libpreview` `/artist-image` `/cover` `/mix-engines` `/mix-feeds` `/follow`
-`/chart-catalog` `/views` `/views/<name>` `/track/<job id>` `/modules`.
+`/chart-catalog` `/views` `/views/<name>` `/track/<job id>` `/modules` `/admin` `/admin/state`.
 
 `/modules` reports the module registry: for each proxied lane (today: `gigs`) whether it is
 configured and reachable, its prefix, contract version and capabilities, plus the bridge-level
@@ -167,7 +184,7 @@ instead of carrying their own copy. A registered prefix (`/gigs/*`) is forwarded
 (GET open, POST and DELETE token guarded) and is listed under the same module name.
 
 POST (token guarded): `/sync` `/reap` `/request` `/request-discography` `/request-artist`
-`/escalate` `/mix-fetch` `/track` `/follow` `/mix-feeds`.
+`/escalate` `/mix-fetch` `/track` `/follow` `/mix-feeds` `/admin/settings`.
 
 gigs service: `GET /gigs/events` (`lat`/`lon`/`label` or `loc=<saved id>` as the origin),
 `GET/POST/DELETE /gigs/locations`, `GET /gigs/festival-lookup?names=a|b`, `POST

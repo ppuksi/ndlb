@@ -98,7 +98,7 @@ class ServiceCase(unittest.TestCase):
 
 
 class GigsServiceTest(ServiceCase):
-    script = "gigs/gigs_server.py"
+    script = "modules/gigs/gigs_server.py"
     ready = "/gigs/status"
 
     @staticmethod
@@ -171,7 +171,7 @@ class GigsServiceTest(ServiceCase):
 
 
 class MusicdbServiceTest(ServiceCase):
-    script = "musicdb/musicdb_server.py"
+    script = "modules/musicdb/musicdb_server.py"
     ready = "/health"
 
     @staticmethod

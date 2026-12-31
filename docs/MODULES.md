@@ -101,7 +101,7 @@ That is what makes a new lane cheap.
 ## Worked example
 
 The `gigs` row in `bridge/ndlb/registry.py` is the reference implementation: same six fields, the
-proxy is `/gigs/*` → `GIGS_URL` (see `gigs/README.md` for the upstream's own HTTP API), and the
+proxy is `/gigs/*` → `GIGS_URL` (see `modules/gigs/README.md` for the upstream's own HTTP API), and the
 `/modules` answer on a live bridge looks like:
 
 ```json
@@ -111,3 +111,23 @@ proxy is `/gigs/*` → `GIGS_URL` (see `gigs/README.md` for the upstream's own H
                        "capabilities": ["events:read", "locations:write"],
                        "last_probe_ms": 3, "probe_age_s": 4}}}
 ```
+
+## The module page (`GET /admin`)
+
+Every registry row (and every backend service in `SERVICES`, next to it in `registry.py`) carries
+three display fields the admin page renders: `name`, a one-paragraph `description`, and a
+`settings` list of the env names the module reads (`env`, `label`, `kind` = url | number | bool |
+secret, `help`, optional `placeholder` / `default` / `required`). The page itself is one static
+file (`bridge/ndlb/ui/admin.html`) — no build step, no dependencies.
+
+- `GET /admin` — the page: installed modules in white, not-installed ones in grey, the selected
+  module's description, live status (the same probe `/modules` uses) and a settings form.
+- `GET /admin/state` — the JSON behind it (`modules[]` with `installed`, `available`, `probeMs`,
+  `description`, `settings[]`; secret values are masked, never echoed in full).
+- `POST /admin/settings` `{module, values}` (token guarded, the same write gate as every other
+  POST) — saves into `STATE_DIR/modules.json`. A saved value wins over the env constant, an empty
+  value clears the override. Only the names the module's `settings` list declares are accepted.
+
+Clearing a module's URL (or the "Remove module" button) turns it off: the proxy answers 404
+`module_unconfigured` and `/modules` reports `configured: false`. Setting it again ("Install
+module") turns it back on — no restart, the bridge reads the effective value at call time.

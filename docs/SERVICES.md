@@ -26,7 +26,7 @@ does not call MusicBrainz, Deezer and the other sources on every page view.
   removes the volumes too (all three services), so the caches start empty on the next up.
   To reset only this one: `docker volume ls | grep musicdb`, `docker volume rm <name>`,
   then `docker compose up -d musicdb`.
-- Its own README (`musicdb/README.md`) has the HTTP API and every `MUSICDB_*` knob.
+- Its own README (`modules/musicdb/README.md`) has the HTTP API and every `MUSICDB_*` knob.
 
 ## gigs
 
@@ -52,4 +52,4 @@ you own (marked against the bridge/library).
   no settings stays idle and says so there.
 - State/reset: the database lives in the `gigs-state` volume; the same `docker compose down -v`
   or a single-volume `docker volume rm` as above resets it.
-- Its own README (`gigs/README.md`) has the HTTP API and every `GIGS_*` knob.
+- Its own README (`modules/gigs/README.md`) has the HTTP API and every `GIGS_*` knob.

@@ -25,7 +25,7 @@ services:
       - "no-new-privileges:true"
 
   musicdb:
-    build: ./musicdb
+    build: ./modules/musicdb
     image: ndlb-musicdb:local
     container_name: ndlb-musicdb
     restart: unless-stopped
@@ -43,7 +43,7 @@ services:
   # Optional gig and festival listings. Enable with: docker compose --profile gigs up -d
   gigs:
     profiles: ["gigs"]
-    build: ./gigs
+    build: ./modules/gigs
     image: ndlb-gigs:local
     container_name: ndlb-gigs
     restart: unless-stopped
