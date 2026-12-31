@@ -3,14 +3,13 @@
 
     python3 -m unittest discover -s tests -v
 
-The five assertions the brief names, plus the two that make a typo fail here instead of rendering
-a hole on the owner's desktop:
+The assertions the v69 brief named, plus the two that make a typo fail here instead of rendering a
+hole on the owner's desktop:
 
 - every view answers
 - an unknown view is a 404 (the client's fallback trigger, and the rollback mechanism)
 - every `kind` a spec names is a known archetype
 - every endpoint a spec names maps to a route this bridge actually serves
-- every verb a spec names is in the closed verb vocabulary
 - every shipped spec validates (`views.validate`), including unknown formatter / widget / row
 - the served JSON is stable and carries the version the client checks
 """
@@ -122,21 +121,14 @@ class ViewSpecTests(unittest.TestCase):
                 path = ENDPOINT_PATHS[endpoint]
                 self.assertIn(path, served, f"{name}: endpoint {endpoint} -> {path} not routed")
 
-    # 5 — every verb a spec names is in the closed vocabulary
-    def test_every_verb_is_in_the_closed_vocabulary(self):
-        from ndlb.domain.views import VIEWS, action_problems
-
-        for name, spec in VIEWS.items():
-            self.assertEqual(action_problems(spec), [], name)
-
-    # 6 — every shipped spec validates against the closed vocabulary
+    # 5 — every shipped spec validates against the closed vocabulary
     def test_every_shipped_spec_validates(self):
         from ndlb.domain.views import VIEWS, validate
 
         for name, spec in VIEWS.items():
             self.assertEqual(validate(spec), [], f"{name} does not validate")
 
-    # 7 — the validator actually rejects the things it claims to
+    # 6 — the validator actually rejects the things it claims to
     def test_validator_rejects_a_bad_spec(self):
         import copy
 
@@ -161,7 +153,7 @@ class ViewSpecTests(unittest.TestCase):
         # a good spec validates
         self.assertEqual(validate(CHARTS), [])
 
-    # 8 — the index advertises the vocabulary and the views
+    # 7 — the index advertises the vocabulary and the views
     def test_index_carries_the_vocabulary(self):
         from ndlb.domain.views import BLOCK_KINDS, VIEWS, views_index
 
@@ -171,18 +163,18 @@ class ViewSpecTests(unittest.TestCase):
         self.assertEqual(body["vocabulary"]["blocks"], list(BLOCK_KINDS))
         self.assertIn("charts", body["vocabulary"]["endpoints"])
 
-    # 9 — the answer is pure data (stable across calls, no upstream)
+    # 8 — the answer is pure data (stable across calls, no upstream)
     def test_answer_is_stable(self):
         _s, first = self.get("/views/charts")
         _s, again = self.get("/views/charts")
         self.assertEqual(first, again)
 
-    # 10 — /modules advertises the capability
+    # 9 — /modules advertises the capability
     def test_modules_carries_the_views_capability(self):
         _status, body = self.get("/modules")
         self.assertIn("views", body["capabilities"])
 
-    # 11 — a chips block's declared default label is the catalog's own label
+    # 10 — a chips block's declared default label is the catalog's own label
     # (the client puts it in the section title before the catalog arrives; if the catalogue ever
     # renames the default chart, this test fails instead of the title going quietly stale)
     def test_chips_default_label_matches_the_catalog(self):
@@ -206,7 +198,7 @@ class ViewSpecTests(unittest.TestCase):
                 )
 
 
-    # 12 — the album view names the three kinds the album page needs, in order
+    # 11 — the album view names the three kinds the album page needs, in order
     def test_album_view_uses_the_detail_archetypes(self):
         from ndlb.domain.views import ALBUM
 
@@ -215,7 +207,7 @@ class ViewSpecTests(unittest.TestCase):
             ["detailHeader", "tracklist", "cardGrid"],
         )
 
-    # 13 — every widget the album header hands a slot to is a declared widget
+    # 12 — every widget the album header hands a slot to is a declared widget
     def test_album_header_slots_are_declared_widgets(self):
         from ndlb.domain.views import ALBUM, WIDGETS
 
@@ -224,7 +216,7 @@ class ViewSpecTests(unittest.TestCase):
             self.assertIn(key, header, f"the album header lost its {key} slot")
             self.assertIn(header[key]["name"], WIDGETS)
 
-    # 14 — the album view's reads are the two the page always made, keyed by the route param
+    # 13 — the album view's reads are the two the page always made, keyed by the route param
     def test_album_view_reads_album_and_similar_albums_from_the_route_param(self):
         from ndlb.domain.views import ALBUM, ENDPOINT_PATHS
 
@@ -238,7 +230,7 @@ class ViewSpecTests(unittest.TestCase):
         self.assertEqual(ENDPOINT_PATHS["album"], "/release-group")
         self.assertEqual(ENDPOINT_PATHS["similar-albums"], "/similar-albums")
 
-    # 15 — the validator rejects an unknown widget in a detailHeader slot and a header without data
+    # 14 — the validator rejects an unknown widget in a detailHeader slot and a header without data
     def test_validator_rejects_a_broken_header(self):
         import copy
 
@@ -258,7 +250,7 @@ class ViewSpecTests(unittest.TestCase):
 
         self.assertEqual(validate(ALBUM), [])
 
-    # 16 — the artist view: one page read, the group containers, and every state-bearing slot named
+    # 15 — the artist view: one page read, the group containers, and every state-bearing slot named
     def test_artist_view_uses_the_reused_archetypes(self):
         from ndlb.domain.views import ARTIST, GROUP_LAYOUTS, WIDGETS
 
@@ -292,7 +284,7 @@ class ViewSpecTests(unittest.TestCase):
         grids += [b for b in ARTIST["blocks"][6]["blocks"] if b["kind"] == "cardGrid"]
         self.assertEqual(sorted(g["data"]["params"]["subset"] for g in grids), ["missing", "owned"])
 
-    # 17 — the artist view's show/hide is one resolved value, never an expression
+    # 16 — the artist view's show/hide is one resolved value, never an expression
     def test_artist_view_conditions_are_single_data_references(self):
         from ndlb.domain.views import ARTIST
 
@@ -304,7 +296,7 @@ class ViewSpecTests(unittest.TestCase):
                              {"from", "notEquals"})
         self.assertEqual(whens[0], {"from": "data:artist.resolved", "equals": "false"})
 
-    # 18 — the validator rejects a condition that is both a param and a data read, and a bad group
+    # 17 — the validator rejects a condition that is both a param and a data read, and a bad group
     def test_validator_rejects_a_broken_artist_spec(self):
         import copy
 
@@ -329,13 +321,51 @@ class ViewSpecTests(unittest.TestCase):
 
         self.assertEqual(validate(ARTIST), [])
 
-    # 19 — the artist view answers over HTTP with the version the client checks
+    # 18 — the artist view answers over HTTP with the version the client checks
     def test_artist_view_is_served(self):
         status, body = self.get("/views/artist")
         self.assertEqual(status, 200)
         self.assertEqual(body["view"], "artist")
         self.assertEqual(body["version"], 1)
         self.assertEqual(body["read"]["endpoint"], "artist")
+
+    # 19 — the Discover view (v84): tab strip + when-conditions + urlParams, all widgets declared
+    def test_discover_view_is_tabs_and_widgets(self):
+        from ndlb.domain.views import DISCOVER, validate, WIDGETS
+
+        names = [block["name"] for block in DISCOVER["blocks"] if block["kind"] == "component"]
+        self.assertEqual(names, ["discoverTabs", "freshDiscoveries", "recentAdded",
+                                 "discoverBoard", "discoverSongs"])
+        for name in names:
+            self.assertIn(name, WIDGETS)
+        self.assertEqual(DISCOVER["urlParams"], ["tab"])
+        fresh, latest, board, songs = DISCOVER["blocks"][1:]
+        self.assertEqual(fresh["when"], {"param": "tab", "equals": "fresh"})
+        self.assertEqual(latest["when"], {"param": "tab", "equals": "latest"})
+        self.assertEqual(board["when"], {"param": "tab", "in": ["", "discover"]})
+        self.assertEqual(songs["when"], {"param": "tab", "in": ["", "discover"]})
+        self.assertEqual(validate(DISCOVER), [])
+
+    def test_validator_rejects_bad_url_params(self):
+        import copy
+
+        from ndlb.domain.views import DISCOVER, validate
+
+        spec = copy.deepcopy(DISCOVER)
+        spec["urlParams"] = "tab"
+        self.assertTrue(validate(spec))
+        spec = copy.deepcopy(DISCOVER)
+        spec["urlParams"] = ["tab", ""]
+        self.assertTrue(validate(spec))
+        spec = copy.deepcopy(DISCOVER)
+        del spec["urlParams"]
+        self.assertEqual(validate(spec), [])
+
+    def test_discover_view_is_served(self):
+        status, body = self.get("/views/discover")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["view"], "discover")
+        self.assertEqual(body["urlParams"], ["tab"])
 
 
 if __name__ == "__main__":

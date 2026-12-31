@@ -128,6 +128,14 @@ default (`CHARTS_WARM_ENABLED=1`); a background worker refreshes every chart lan
 so a cold chart answers `pending: true` first and the list follows. Set `CHARTS_WARM_ENABLED=0`
 if you do not want the bridge running warm; the 15 fetcher-backed lanes then stay empty.
 
+Chart rows that carry no preview of their own are filled from Deezer (a paced track search, then an
+album search for release rows) and, when Deezer has no match, from iTunes. The iTunes leg shares
+the same 3.2 s pacing and runs in the background after the chart is already served (a cold refresh
+takes the Deezer pass inline and the iTunes pass lands a minute later). Two knobs: the number of
+iTunes lookups one chart pass may spend (`CHART_ITUNES_FILL_MAX`, default 40) and how long a
+lookup that found nothing is remembered before it is retried (`CHART_PREVIEW_MISS_TTL` seconds,
+default 21600 — a pre-order is released and then matches). A provider error is never cached.
+
 ## Package layout
 
 `bridge/bridge.py` is a thin entrypoint (~33 lines): it puts its own directory on `sys.path`, then
