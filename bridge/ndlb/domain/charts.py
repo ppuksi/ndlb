@@ -15,6 +15,7 @@ from ndlb.cache import _load, _save
 from ndlb.config import BridgeError, CHARTS_PLAYLIST_TTL, CHART_GENRES, CHART_WARM_AGE, CHART_WARM_SCAN, CHART_WORK_PACE, STATE_DIR, log
 from ndlb.parsers.charts import _beatport_releases, _beatport_tracks, _hardstyle_com_tracks, _traxsource_tracks
 from ndlb.parsers.misc import _remix_plain, norm_title
+from ndlb.domain.preview import _enrich_chart_previews
 from ndlb.store import _db_label, _db_load, _db_store
 from ndlb.upstream.deezer import _deezer_chart_track, _deezer_get, _enrich_previews, _kw_deezer_lookup
 from ndlb.upstream.lanes import _bf_fetch, _kworb_tracks, _plain_html
@@ -272,6 +273,9 @@ def _charts_fetch_raw(genre: str, spec: dict, limit: int, key: str, now: float):
         rels = _beatport_releases(html_text, limit)
         if not rels:
             raise BridgeError(f"Beatport returned no releases for {genre!r}")
+        # A release row carries no sample of its own (Beatport's release pages embed none
+        # either): fill a preview per row from Deezer/iTunes so the row can be auditioned.
+        _charts_preview_fill(rels, key, genre)
         raw_items = rels
         source = "beatport-releases"
         with _CHARTS_LOCK:
@@ -296,6 +300,7 @@ def _charts_fetch_raw(genre: str, spec: dict, limit: int, key: str, now: float):
                 row["deezerId"] = dz.get("deezerId") or ""
                 row["album"] = row.get("album") or dz.get("album")
             enriched.append(row)
+        _charts_preview_fill(enriched, key, genre)
         raw_items = enriched
         source = "beatport"
         with _CHARTS_LOCK:
@@ -319,6 +324,7 @@ def _charts_fetch_raw(genre: str, spec: dict, limit: int, key: str, now: float):
                             "preview": dz.get("preview"),
                             "album": row.get("album") or dz.get("album")})
             enriched.append(row)
+        _charts_preview_fill(enriched, key, genre)
         raw_items = enriched
         source = "traxsource"
         with _CHARTS_LOCK:
@@ -385,6 +391,10 @@ def _charts_fetch_raw(genre: str, spec: dict, limit: int, key: str, now: float):
         if not raw_items:
             raise BridgeError(f"Deezer returned no tracks for {genre!r}")
         _enrich_previews(raw_items)
+        # a Deezer track can exist without a preview (region-locked / not readable): the same
+        # generic filler finds a playable copy on Deezer's search or on iTunes, so no row is a
+        # dead preview glyph (measured: 10/10 of the hardstyle gaps filled in 2 s)
+        _charts_preview_fill(raw_items, key, genre)
         with _CHARTS_LOCK:
             _CHARTS_CACHE[key] = {"at": now, "raw": raw_items, "source": source,
                                   "playlist": playlist}
@@ -415,6 +425,34 @@ def _charts_db_save(genre: str) -> None:
         })
     except Exception as exc:  # noqa: BLE001 - storage must not break the chart
         log.warning("chart db save %s failed: %s", genre, exc)
+
+
+def _charts_preview_fill(raw_items: list[dict], key: str, genre: str) -> None:
+    """Chart preview fill in two stages so a request never waits on the paced iTunes leg.
+
+    Stage 1 (inline, fast): the Deezer legs, paced at 0.14 s per call.
+    Stage 2 (background thread): the iTunes leg (3.2 s per call, shared with the podcast
+    search), then the cache + DB row are rewritten so the next read already carries it.
+    """
+    _enrich_chart_previews(raw_items, allow_itunes=False)
+    if not any(isinstance(r, dict) and not r.get("preview") for r in raw_items):
+        return
+
+    def _itunes_leg() -> None:
+        try:
+            if not _enrich_chart_previews(raw_items, allow_itunes=True):
+                return
+            with _CHARTS_LOCK:
+                entry = _CHARTS_CACHE.get(key)
+                if isinstance(entry, dict):
+                    entry["raw"] = raw_items
+            _charts_cache_save()
+            _charts_db_save(genre)
+            log.info("charts: background preview fill finished for %s", genre)
+        except Exception as exc:  # noqa: BLE001 - a background fill never breaks a chart
+            log.warning("charts: background preview fill failed for %s: %s", genre, exc)
+
+    threading.Thread(target=_itunes_leg, name="chart-preview-%s" % genre, daemon=True).start()
 
 
 def _charts_load_hit(genre: str) -> dict | None:

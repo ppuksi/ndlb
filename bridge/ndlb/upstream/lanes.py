@@ -182,6 +182,8 @@ def _mixlane_remixes(title: str, artist: str, limit: int,
     source="soundcloud" runs ONE query and drops sub-minute rows: SoundCloud is where the
     bootlegs and unofficial edits live, and its 30 s preview snippets are not tracks.
     """
+    if not MIXLANE_URL:
+        return []      # the host mixlane service is not configured: nothing to search, no warning
     soundcloud = source == "soundcloud"
     queries = []
     if soundcloud:
@@ -295,6 +297,8 @@ def _mixcloud_mixes(q: str, limit: int, force: bool = False) -> dict:
 
 def _mixlane_call(path: str, params: dict | None = None, method: str = "GET") -> dict:
     """One call into the host mixlane service (token lives here, never on the phone)."""
+    if not MIXLANE_URL:
+        raise BridgeError("mixlane service is not configured (MIXLANE_URL)")
     url = f"{MIXLANE_URL}{path}"
     if params:
         url += "?" + urllib.parse.urlencode(params)

@@ -91,6 +91,21 @@ _ITUNES_MIN_INTERVAL = 3.2   # the Search API allows about 20 calls a minute
 _ITUNES_LAST = {"at": 0.0}
 
 
+def _itunes_paced_get(url: str, timeout: float = 20.0) -> dict:
+    """One iTunes Search API GET, serialised by the same 3.2 s spacing as every other caller.
+
+    Apple allows about 20 calls a minute: a second caller (the chart preview fill) must queue
+    behind the podcast lookup instead of firing its own unpaced bursts (audit ndlb.80 M4)."""
+    with _ITUNES_CALL_LOCK:
+        wait = _ITUNES_MIN_INTERVAL - (time.time() - float(_ITUNES_LAST["at"]))
+        if _ITUNES_LAST["at"] and wait > 0:
+            time.sleep(min(wait, _ITUNES_MIN_INTERVAL))
+        _ITUNES_LAST["at"] = time.time()
+        req = urllib.request.Request(url, headers={"User-Agent": DISCOVER_UA})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", "replace") or "{}")
+
+
 def _itunes_search(q: str, limit: int = 8) -> list[dict]:
     """iTunes Search API podcast lookup (keyless). Cached 6 h per query, paced to 20/min.
 

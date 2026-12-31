@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import secrets
 import threading
@@ -13,8 +14,9 @@ import urllib.parse
 import urllib.request
 
 from ndlb.config import BridgeError, DISCOVER_UA, NAVIDROME_PASS, NAVIDROME_PREVIEW_PASS, NAVIDROME_PREVIEW_USER, NAVIDROME_URL, NAVIDROME_USER, PREVIEW_CACHE_TTL, _REMIX_PREVIEW_TTL, log
-from ndlb.parsers.misc import _remix_plain
-from ndlb.upstream.deezer import _deezer_chart_track, _deezer_get, _deezer_track_search
+from ndlb.parsers.misc import _remix_plain, norm_title
+from ndlb.upstream.deezer import _deezer_chart_track, _deezer_get, _deezer_paced, _deezer_track_search
+from ndlb.upstream.itunes import _itunes_paced_get
 
 
 def _latest_song_previews(songs: list[dict], max_calls: int = 12) -> None:
@@ -134,16 +136,240 @@ def _remix_preview_fill(ptitle: str, partist: str) -> dict:
     return out
 
 
-def _enrich_remix_previews(items: list[dict]) -> None:
-    """At most 8 paced lookups per response: preview-less rows get a preview/deezerId."""
+# --- chart rows: a preview from whatever provider can answer ------------------------------------
+
+_CHART_PREVIEW_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+
+# a hit is good for the remix TTL; a miss is retried sooner (a pre-order gets released)
+_CHART_MISS_TTL = float(os.environ.get("CHART_PREVIEW_MISS_TTL", "21600"))
+
+_CHART_PREVIEW_LOCK = threading.Lock()
+
+
+def _credit_parts(name: str) -> set[str]:
+    """The single-artist parts of a credit line ('A, B & C' -> {a, b, c}), folded and >= 3 chars."""
+    out: set[str] = set()
+    for chunk in re.split(r",|&|;|/|\bfeat\.?|\bft\.?|\bwith\b|\bx\b", name or "", flags=re.I):
+        c = re.sub(r"[^a-z0-9]+", " ", _remix_plain(chunk)).strip()
+        if len(c) >= 3:
+            out.add(c)
+    return out
+
+
+def _words_overlap(a: str, b: str) -> bool:
+    """True when two folded strings share a word (whole word, not a substring: "one" never
+    matches "someone")."""
+    wa = [w for w in norm_title(a).split() if len(w) >= 2]
+    wb = [w for w in norm_title(b).split() if len(w) >= 2]
+    for x in wa:
+        for y in wb:
+            if x == y or (len(x) >= 4 and len(y) >= 4 and (x in y or y in x)):
+                return True
+    return False
+
+
+def _chart_artist_ok(want: str, got: str) -> bool:
+    """Chart credits and provider artist names overlap when a single artist name is shared.
+
+    Fails CLOSED: a credit that yields no parseable part ("KI/KI") is compared whole, never
+    wildcarded (audit ndlb.80 M6 — the old fail-open accepted any artist for such a row)."""
+    a, b = _credit_parts(want), _credit_parts(got)
+    if not a or not b:
+        return norm_title(want) == norm_title(got)
+    for x in a:
+        for y in b:
+            if x == y or (len(x) >= 4 and len(y) >= 4 and (x in y or y in x)):
+                return True
+    return False
+
+
+def _chart_title_ok(want: str, got: str) -> bool:
+    """Containment on both the album form (brackets dropped) and the remix form (brackets kept),
+    with a floor on the shorter side so a 3-letter title cannot match everything."""
+    nw, ng = norm_title(want), norm_title(got)
+    if nw and ng:
+        if nw == ng:
+            return True
+        if len(min(nw, ng, key=len)) >= 5 and (nw in ng or ng in nw):
+            return True
+    pw, pg = _remix_plain(want), _remix_plain(got)
+    if pw and pg:
+        if pw == pg:
+            return True
+        if len(min(pw, pg, key=len)) >= 5 and (pw in pg or pg in pw):
+            return True
+    return _credit_tokens_ok(want, got)
+
+
+def _credit_tokens_ok(a: str, b: str) -> bool:
+    """Word-level fallback: the same title with one word added or dropped ("... (Extended Mix)"
+    vs the plain release) still matches when every shared word set is a subset."""
+    wa, wb = set(norm_title(a).split()), set(norm_title(b).split())
+    if not wa or not wb:
+        return False
+    small, big = (wa, wb) if len(wa) <= len(wb) else (wb, wa)
+    return len(small) >= 2 and small.issubset(big) and len(big) - len(small) <= 2
+
+
+# the iTunes leg is the expensive one (3.2 s of shared pacing per call): a chart pass gets a
+# small budget of them so a 100-row refresh cannot queue 100 paced iTunes calls (audit M4/M8)
+_ITUNES_FILL_MAX = int(os.environ.get("CHART_ITUNES_FILL_MAX", "40"))
+
+_ITUNES_FILL_LOCK = threading.Lock()
+
+
+def _chart_preview_fill(artist: str, title: str, allow_itunes: bool = True) -> dict:
+    """A playable 30 s preview for a chart row that carries none: Deezer, then iTunes.
+
+    Traxsource and Beatport chart rows often have no preview of their own (Traxsource serves none
+    in its listings, Beatport's release rows and their pages embed no sample). One paced Deezer
+    track search (10 candidates, matched on title containment plus an artist overlap) finds the
+    track on a provider that does have one; a Deezer album search answers release rows whose
+    title is an album name; iTunes answers when Deezer has no match. Misses are cached too, so a
+    row the providers do not know costs one lookup per TTL, not one per refresh.
+    """
+    key = ((artist or "").strip().lower(), (title or "").strip().lower())
+    now = time.time()
+    with _CHART_PREVIEW_LOCK:
+        hit = _CHART_PREVIEW_CACHE.get(key)
+    if hit:
+        ttl = _REMIX_PREVIEW_TTL if hit[1].get("preview") else _CHART_MISS_TTL
+        if now - hit[0] < ttl:
+            return dict(hit[1])
+    out: dict = {}
+    errored = False
+    want_title = (title or "").strip()
+    want_artist = (artist or "").strip()
+    if want_title:
+        q = f"{want_artist} {want_title}".strip()
+        try:
+            payload = _deezer_paced("/search/track?" + urllib.parse.urlencode({"q": q, "limit": "10"}))
+            for item in payload.get("data") or []:
+                row = _deezer_chart_track(item)
+                if not row or not row.get("preview"):
+                    continue
+                if not _chart_title_ok(want_title, row.get("title") or ""):
+                    continue
+                if want_artist and not _chart_artist_ok(want_artist, row.get("artist") or ""):
+                    continue
+                out = {"deezerId": row.get("deezerId") or "", "preview": row.get("preview") or "",
+                       "cover": row.get("cover") or ""}
+                break
+        except Exception as exc:  # noqa: BLE001 - a lookup miss is not an error
+            errored = True
+            log.debug("chart preview deezer lookup failed for %r - %r: %s", want_artist, want_title, exc)
+    if not out.get("preview") and want_title:
+        try:
+            payload = _deezer_paced("/search/album?" + urllib.parse.urlencode(
+                {"q": f"{want_artist} {want_title}".strip(), "limit": "6"}))
+            for al in payload.get("data") or []:
+                if not isinstance(al, dict) or not al.get("id"):
+                    continue
+                if not _chart_title_ok(want_title, str(al.get("title") or "")):
+                    continue
+                if want_artist and not _chart_artist_ok(
+                        want_artist, str((al.get("artist") or {}).get("name") or "")):
+                    continue
+                tracks = _deezer_paced(f"/album/{al['id']}/tracks?limit=50")
+                for tr in tracks.get("data") or []:
+                    if not isinstance(tr, dict) or not str(tr.get("preview") or ""):
+                        continue
+                    out = {"deezerId": str(tr.get("id") or ""), "preview": str(tr.get("preview") or ""),
+                           "cover": ""}
+                    break
+                if out.get("preview"):
+                    break
+        except Exception as exc:  # noqa: BLE001
+            errored = True
+            log.debug("chart preview deezer album lookup failed for %r - %r: %s",
+                      want_artist, want_title, exc)
+    if not out.get("preview") and want_title and allow_itunes:
+        try:
+            url = "https://itunes.apple.com/search?" + urllib.parse.urlencode(
+                {"term": f"{want_artist} {want_title}".strip(), "entity": "song",
+                 "media": "music", "limit": "10"})
+            payload = _itunes_paced_get(url)   # the same 3.2 s pacing every iTunes caller shares
+            for it in payload.get("results") or []:
+                if not isinstance(it, dict):
+                    continue
+                prev = str(it.get("previewUrl") or "")
+                if not prev:
+                    continue
+                if not _chart_title_ok(want_title, str(it.get("trackName") or "")):
+                    continue
+                if want_artist and not _chart_artist_ok(want_artist, str(it.get("artistName") or "")):
+                    continue
+                out = {"deezerId": "", "preview": prev,
+                       "cover": str(it.get("artworkUrl100") or "").replace("100x100bb", "300x300bb")}
+                break
+        except Exception as exc:  # noqa: BLE001
+            errored = True
+            log.debug("chart preview itunes lookup failed for %r - %r: %s", want_artist, want_title, exc)
+    # a transient provider error must not pin the row as a miss (audit M5), and neither may a
+    # pass that ran out of its iTunes budget: that row is simply re-tried on the next pass
+    if not errored and (out.get("preview") or allow_itunes):
+        with _CHART_PREVIEW_LOCK:
+            if len(_CHART_PREVIEW_CACHE) > 4000:
+                for k, _ in sorted(_CHART_PREVIEW_CACHE.items(), key=lambda kv: kv[1][0])[:800]:
+                    _CHART_PREVIEW_CACHE.pop(k, None)
+            _CHART_PREVIEW_CACHE[key] = (now, dict(out))
+    return out
+
+
+def _enrich_chart_previews(rows: list[dict], max_calls: int = 100, allow_itunes: bool = True) -> int:
+    """Fill preview/deezerId on chart rows that carry none (bounded, concurrent, paced).
+
+    `allow_itunes=False` runs the Deezer legs only: the fast pass the request path takes, while
+    the paced iTunes leg is left to the background fill (3.2 s per call)."""
+    from concurrent.futures import ThreadPoolExecutor
+    todo = [r for r in rows if isinstance(r, dict) and not r.get("preview")
+            and (r.get("artist") or r.get("title"))][:max_calls]
+    if not todo:
+        return 0
+    filled = [0]
+
+    itunes_left = [_ITUNES_FILL_MAX if allow_itunes else 0]
+
+    def _one(row: dict) -> None:
+        with _ITUNES_FILL_LOCK:
+            allow = itunes_left[0] > 0
+            if allow:
+                itunes_left[0] -= 1
+        fill = _chart_preview_fill(str(row.get("artist") or ""), str(row.get("title") or ""), allow)
+        if fill:
+            for k, v in fill.items():
+                if v and not row.get(k):
+                    row[k] = v
+            filled[0] += 1
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        list(ex.map(_one, todo))
+    return filled[0]
+
+
+def _enrich_remix_previews(items: list[dict], bank: int = 12) -> None:
+    """Preview fill for the remix rows: the same generic filler a chart row gets.
+
+    Remix rows come from sources that carry no audio at all (Discogs, MusicBrainz, Beatport) and
+    a Deezer row can carry a deezerId whose track has no preview — both used to end as a dead
+    glyph (the old filler skipped any row with a deezerId and matched only an exact
+    remix-plain title, unpaced). Up to `bank` rows per response go through `_chart_preview_fill`
+    (paced Deezer search -> Deezer album -> iTunes), the first four may use the iTunes leg.
+    """
     looked = 0
     for row in items:
-        if not isinstance(row, dict) or row.get("preview") or row.get("deezerId"):
+        if not isinstance(row, dict) or row.get("preview"):
             continue
-        if looked >= 8:
+        if looked >= bank:
             break
+        allow_itunes = looked < 4
         looked += 1
-        fill = _remix_preview_fill(str(row.get("title") or ""), str(row.get("artist") or ""))
+        try:
+            fill = _chart_preview_fill(str(row.get("artist") or ""), str(row.get("title") or ""),
+                                       allow_itunes)
+        except Exception as exc:  # noqa: BLE001 - enrichment never fails the route
+            log.debug("remix preview fill failed for %r: %s", row.get("title"), exc)
+            continue
         for k, v in (fill or {}).items():
             if v and not row.get(k):
                 row[k] = v

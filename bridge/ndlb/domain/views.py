@@ -6,13 +6,14 @@ they have*; the client owns rendering, state and the player.
 
 Two fences, both enforced here:
 
-1. **The vocabulary is closed and lives in this file** (`BLOCK_KINDS`, `ROW_KINDS`, `VERBS`,
-   `FORMATTERS`, `ENDPOINTS`). `validate()` rejects an unknown name, and the tests assert every
-   shipped spec survives it — a typo must fail at the bridge, not render a hole on a desktop.
+1. **The vocabulary is closed and lives in this file** (`BLOCK_KINDS`, `ROW_KINDS`, `FORMATTERS`,
+   `ENDPOINTS`). `validate()` rejects an unknown name, and the tests assert every shipped spec
+   survives it — a typo must fail at the bridge, not render a hole on a desktop.
 2. **A spec never names a client route or a client component's internals.** An endpoint here is a
    *bridge route* (`ENDPOINT_PATHS` maps the name the client knows to the path this server
-   serves); an action is a verb the client resolves; anything state-bearing is a named widget the
-   client declares it knows (`WIDGETS`), not something this file describes.
+   serves); an `action` is a caption line the section header prints, not an instruction; anything
+   state-bearing is a named widget the client declares it knows (`WIDGETS`), not something this
+   file describes.
 
 Pure data + pure functions: no upstream call, no I/O. `view_spec()` is a dict lookup, so the route
 answers in microseconds and is stable across calls (the client caches it for the session).
@@ -23,23 +24,12 @@ from __future__ import annotations
 VIEW_VERSION = 1
 
 # What a spec may name. The client mirrors these in kit/spec.ts; a name missing on either side is
-# a fallback-to-legacy, never a half-rendered page.
+# a fallback-to-legacy, never a half-rendered page. No action-verb list: the v86 owner decision
+# retired it (no bridge code emitted a `verb`, no shipped spec carried one, and the client's only
+# spec-side interpreter is the chip renderer's own three-name switch). A spec-side verb introduced
+# again gets declared here then, in one place, together with the consumer that resolves it.
 BLOCK_KINDS = ("title", "chips", "section", "note", "component", "detailHeader", "tracklist", "cardGrid", "group", "header")
 ROW_KINDS = ("track", "mover", "release")
-VERBS = (
-    "navigate",
-    "openArtistByName",
-    "openAlbum",
-    "openDiscoverAlbum",
-    "openTag",
-    "openGigs",
-    "openRemix",
-    "play",
-    "preview",
-    "setParam",
-    "openModal",
-    "component",
-)
 FORMATTERS = (
     "chartLimit",
     "mixQuery",
@@ -614,7 +604,6 @@ def views_index() -> dict:
             "endpoints": list(ENDPOINTS),
             "formatters": list(FORMATTERS),
             "rows": list(ROW_KINDS),
-            "verbs": list(VERBS),
             "widgets": list(WIDGETS),
         },
         "views": sorted(VIEWS),
@@ -817,21 +806,3 @@ def validate(spec: dict) -> list[str]:
 
     walk(blocks, "blocks")
     return problems
-
-
-def action_problems(spec: dict) -> list[str]:
-    """Every `action` verb a spec names must be in the closed verb vocabulary."""
-    out: list[str] = []
-
-    def walk(slot, at: str) -> None:
-        if isinstance(slot, dict):
-            if "verb" in slot and slot["verb"] not in VERBS:
-                out.append(f"{at}: unknown verb {slot['verb']!r}")
-            for key, value in slot.items():
-                walk(value, f"{at}.{key}")
-        elif isinstance(slot, list):
-            for i, item in enumerate(slot):
-                walk(item, f"{at}[{i}]")
-
-    walk(spec, "spec")
-    return out
