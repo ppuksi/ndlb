@@ -124,7 +124,9 @@ file (`bridge/ndlb/ui/admin.html`) — no build step, no dependencies.
 - `GET /admin` — the page: installed modules in white, not-installed ones in grey, the selected
   module's description, live status (the same probe `/modules` uses) and a settings form.
 - `GET /admin/state` — the JSON behind it (`modules[]` with `installed`, `available`, `probeMs`,
-  `description`, `settings[]`; secret values are masked, never echoed in full).
+  `description`, `settings[]`; secret values are masked, never echoed in full). Both GETs are
+  open reads like the rest of the GETs (LAN-only by the bind default); only the POST needs the
+  bridge token.
 - `POST /admin/settings` `{module, values}` (token guarded, the same write gate as every other
   POST) — saves into `STATE_DIR/modules.json`. A saved value wins over the env constant, an empty
   value clears the override. Only the names the module's `settings` list declares are accepted.

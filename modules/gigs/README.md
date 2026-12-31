@@ -16,8 +16,8 @@ reset it and the full setting list for a compose install are in `docs/SERVICES.m
 compose file also points it at the bridge and musicdb (`GIGS_LIB_BRIDGE`, `GIGS_LIB_MUSICDB`)
 so line-up artists carry the owned/adjacent flag.
 
-By default the Finnish sources run (LinkedEvents, Tiketti, Klubitus, GoFestivals) plus the
-festival date index (`GIGS_FESTIVAL_COUNTRIES`, Europe). `GIGS_RA_AREAS` adds Resident
+By default the built-in sources run: LinkedEvents (hel.fi), Tiketti, Klubitus, Kide, Ticketmaster,
+GoFestivals and Biletti, plus the festival date index (`GIGS_FESTIVAL_COUNTRIES`, Europe). `GIGS_RA_AREAS` adds Resident
 Advisor; the area ids are integers and can be looked up with the public RA GraphQL endpoint:
 
     curl -s -X POST https://ra.co/graphql -H 'Content-Type: application/json' \
