@@ -43,7 +43,8 @@ def admin_state() -> dict:
     out = []
     for row in catalog():
         proxied = row["id"] in MODULES
-        base = mod._upstream_base(row)
+        wired = bool(row.get("wired", True))
+        base = mod._upstream_base(row) if (wired and row.get("upstream")) else ""
         configured = bool(base)
         ok, ms, detail = mod.probe(row) if configured else (False, 0, "")
         out.append({
@@ -51,6 +52,9 @@ def admin_state() -> dict:
             "name": row.get("name") or row["id"],
             "group": row.get("group") or "",
             "proxied": proxied,
+            "wired": wired,
+            "folder": row.get("folder") or "",
+            "port": row.get("port"),
             "prefix": row.get("prefix") or "",
             "contract": row.get("contract"),
             "capabilities": list(row.get("capabilities") or []),

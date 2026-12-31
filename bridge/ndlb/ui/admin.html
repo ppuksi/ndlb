@@ -92,6 +92,7 @@
   }
 
   function statusOf(m) {
+    if (m.wired === false) return { cls: 'dot', pill: 'off', word: 'Available · not wired' };
     if (!m.installed) return { cls: 'dot', pill: 'off', word: 'Not installed' };
     if (m.available) return { cls: 'dot on', pill: 'ok', word: 'Available' };
     return { cls: 'dot warn', pill: 'warn', word: 'Not answering' + (m.detail ? ' (' + m.detail + ')' : '') };
@@ -107,10 +108,11 @@
       card.appendChild(el('span', s.cls));
       var box = el('div');
       box.appendChild(el('div', 'name', m.name));
-      box.appendChild(el('div', 'sub', m.proxied ? 'proxied at ' + m.prefix : 'backend service'));
+      box.appendChild(el('div', 'sub', m.wired === false ? (m.folder || 'in the repo') + ' · not wired'
+        : (m.proxied ? 'proxied at ' + m.prefix : 'backend service')));
       card.appendChild(box);
       var sp = el('div'); sp.style.flex = '1'; card.appendChild(sp);
-      card.appendChild(el('span', 'badge', m.installed ? (m.available ? 'installed' : 'installed · down') : 'not installed'));
+      card.appendChild(el('span', 'badge', m.wired === false ? 'available' : (m.installed ? (m.available ? 'installed' : 'installed · down') : 'not installed')));
       card.addEventListener('click', function () { selected = m.id; renderList(); renderDetail(); });
       list.appendChild(card);
     });
@@ -142,13 +144,25 @@
 
     var kv = el('div', 'kv');
     [['Status', s.word + (m.detail && s.word.indexOf(m.detail) < 0 ? ' — ' + m.detail : '')],
-     ['Type', m.proxied ? 'module · proxied under ' + m.prefix : 'backend service · called by the bridge'],
+     ['Type', m.wired === false ? 'module in the repo · not wired into this bridge build'
+        : (m.proxied ? 'module · proxied under ' + m.prefix : 'backend service · called by the bridge')],
+     ['Folder', m.folder || ''],
+     ['Port', m.port ? String(m.port) : ''],
      ['Contract', m.contract ? 'v' + m.contract : ''],
      ['Capabilities', (m.capabilities || []).join(', ')]].forEach(function (p) {
       kv.appendChild(el('div', 'k', p[0]));
       kv.appendChild(el('div', '', p[1] || '—'));
     });
     host.appendChild(kv);
+
+    if (m.wired === false) {
+      host.appendChild(el('div', 'desc',
+        'This module ships in the ndlb repo (' + (m.folder || 'modules/') + ') but this bridge build ' +
+        'has no registry row for it, so it cannot be turned on from here yet. Add a row in ' +
+        'bridge/ndlb/registry.py (MODULES for a proxied lane, SERVICES for a backend service) and ' +
+        'its settings list — see docs/MODULES.md — then reload this page.'));
+      return;
+    }
 
     var form = el('form');
     var fs = el('fieldset');
