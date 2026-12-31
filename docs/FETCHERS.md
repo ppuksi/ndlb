@@ -234,4 +234,4 @@ read route that answers from the cache and enqueues on a miss.
   `parse_*` functions, `job_chart` / `job_feed`, `enqueue` / `pick_due` / `run_item`,
   `worker_loop`; tables in `modules/musicdb/schema.sql`.
 - The bridge's optional external fetchers (browserfetch, phonefetch, tracklane, mixlane) are a
-  different thing: those are HTTP services the bridge calls. See `docs/fetchers-optional.md`.
+  different thing: those are HTTP services the bridge calls. See `docs/FETCHERS-OPTIONAL.md`.

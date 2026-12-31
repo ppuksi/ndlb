@@ -52,7 +52,7 @@ How each service starts, what to configure and how to reset its state: `docs/SER
   catalogue search
 - **Top Lists**: charts with owned / missing flags. 30 of the 45 chart lanes work out of the
   box (Deezer genre charts and playlists, Spotify via kworb, Hardstyle.com); the Beatport and
-  Traxsource lanes need a page fetcher you run yourself (see `docs/fetchers-optional.md`)
+  Traxsource lanes need a page fetcher you run yourself (see `docs/FETCHERS-OPTIONAL.md`)
 - **DJ Sets**: DJ set search (YouTube, Mixcloud, SoundCloud, podcast/RSS feeds, hearthis.at,
   NTS Radio, house-mixes), weekly shows (follow them, hide the built-in ones), collections,
   mixed bag
@@ -147,7 +147,7 @@ Common extras:
 - `DISCOGS_TOKEN` (or `DISCOGS_KEY` + `DISCOGS_SECRET`): Discogs lookups for missing albums
   and remix rows; without it those keys are skipped (or slower).
 - `OPENANY_API_KEY`: paid fallback gateway for 1001Tracklists tracklists when no phonefetch
-  fetcher is configured (1 credit per tracklist). See `docs/fetchers-optional.md`.
+  fetcher is configured (1 credit per tracklist). See `docs/FETCHERS-OPTIONAL.md`.
 
 ## API
 
@@ -162,6 +162,8 @@ GET: `/status` `/db-status` `/missing` `/importable` `/discover` `/similar` `/si
 configured and reachable, its prefix, contract version and capabilities, plus the bridge-level
 `capabilities` list (`modules:v1`, `chart-catalog`, `mix-engines`, `genre-hub`, `views`) a client
 can feature-detect from. It answers liveness only, never an upstream payload.
+Backend services (musicdb) are not proxied lanes and do not appear in `/modules`; they are
+listed — with their settings — on the module page (`/admin`, `/admin/state`).
 
 Adding a lane is one row in `bridge/ndlb/registry.py` plus its two `ndlb.config` constants — the
 router, the passthrough proxy, `/modules` and the CORS methods all read the row. The fields, what
@@ -212,6 +214,12 @@ and a free port, then checks a handful of routes over HTTP: status and event sec
 hand-kept festival date round trip, saved locations, an empty-library read, and the token
 guard on POST. No network and no Navidrome/Lidarr needed.
 
+The rest of the suite: `test_modules_conformance.py` (module contract against a fake upstream),
+`test_catalog.py` (the module catalog: described, wired, unwired), `test_chart_catalog.py`
+(every chart lane has a label and kind), `test_views.py` / `test_views_tag.py` (page
+specs and tag resolution) and `test_preview_creds.py` (`/libpreview` credential
+handling). Everything is stdlib only and offline.
+
 ## Mix sources
 
 `GET /mixes?q=&source=`:
@@ -230,12 +238,25 @@ guard on POST. No network and no Navidrome/Lidarr needed.
 
 ## Chart parsers
 
-Parsers are included and fetchers are not (`docs/fetchers-optional.md`). Lanes that work
+Parsers are included and fetchers are not (`docs/FETCHERS-OPTIONAL.md`). Lanes that work
 without a fetcher: the 16 Deezer genre charts (`kind=chart`), the 8 Deezer playlist lanes
 (`kind=playlist`), the 4 Spotify charts read from kworb.net and the 2 Hardstyle.com top-100
 pages (plain HTTP GET inside the bridge). The 15 lanes that need a fetcher (browserfetch):
 12 Beatport top-100s, Beatport top-100 releases and 2 Traxsource lists. Without a fetcher
 those 15 stay empty and the rest works.
+
+## Docs
+
+| doc | what it covers |
+|---|---|
+| `docs/ARCHITECTURE.md` | source layout, pacing, TTLs, optional services |
+| `docs/DISCOVER-CONTRACT.md` | the field reference for the discover / artist / chart answers |
+| `docs/MODULES.md` | writing a module: registry row, settings, the module page, the catalog |
+| `docs/FETCHERS.md` | writing a data source inside musicdb or gigs (common contract + skeletons) |
+| `docs/FETCHERS-OPTIONAL.md` | the external page fetchers (browserfetch, phonefetch, tracklane, mixlane) |
+| `docs/MIX-SOURCES.md` | the DJ-set and mix sources |
+| `docs/SERVICES.md` | start/stop, configuration, state and reset for each service |
+| `docs/API-PRACTICES.md` | the API rules the bridge is audited against |
 
 ## Licence and credits
 

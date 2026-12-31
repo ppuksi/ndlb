@@ -45,7 +45,7 @@ Engines behind `GET /mixes?q=&source=`:
 
 ## Adding an engine
 
-- `MIX_ENGINES` in `bridge.py`: engine ids (used by `/mix-engines` and `sources=`).
+- `MIX_ENGINES` in `bridge/ndlb/domain/mixes.py`: engine ids (used by `/mix-engines` and `sources=`).
 - `_mixes_raw_single`: branch per engine to `_<id>_mixes()`.
 - Row shape: `{"items": [...], "query", "source", "count"}`; item: `id`, `title`, `channel`,
   `url`, `durationSec`, `uploadDate`, `thumbnail`, `inLibrary`, `source`, optional `audioUrl`,
