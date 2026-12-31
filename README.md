@@ -259,6 +259,12 @@ those 15 stay empty and the rest works.
 | `docs/SERVICES.md` | start/stop, configuration, state and reset for each service |
 | `docs/API-PRACTICES.md` | the API rules the bridge is audited against |
 
+## Contributing
+
+Issues and pull requests are welcome: `CONTRIBUTING.md` says how a change is reviewed, what a
+contributed module has to bring, and what deliberately stays out of the repo. Bug, feature
+and module-proposal templates are in `.github/ISSUE_TEMPLATE/`.
+
 ## Licence and credits
 
 MIT, see `LICENSE`. Clients are GPL-3.0 forks of their upstream projects.
